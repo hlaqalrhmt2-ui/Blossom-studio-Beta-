@@ -1,0 +1,6 @@
+{
+  "name": "Blossom Studio",
+  "description": "Mobile DAW inspired by FL Studio with 216+ synth presets, mixer, piano roll, live recording, cloud collaboration, tasks, time tracking, and Gemini AI producer chat.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<resources>
+    <string name="firestore_database_id" translatable="false">ai-studio-android-blossoms-8a4c9e55-53e2-4756-8cbb-6364d432d617</string>
+    <string name="recaptcha_site_key" translatable="false">6Ld7MU4uAAAAAGDRCiCwzIhKD0Yv7tVT0SyFFyQv</string>
+</resources>

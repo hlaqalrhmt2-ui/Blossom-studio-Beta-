@@ -1,0 +1,151 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isSignedIn() { return request.auth != null; }
+
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId.size() <= 128 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+             (!('email' in data) || (data.email is string && data.email.size() <= 120)) &&
+             (!('themeVariant' in data) || (data.themeVariant is string && data.themeVariant.size() <= 40)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidCloudProject(data) {
+      return data.ownerId is string && data.ownerId.size() <= 128 &&
+             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 10 &&
+             data.memberUids[0] is string &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 100 &&
+             (!('genre' in data) || (data.genre is string && data.genre.size() <= 50)) &&
+             data.bpm is int && data.bpm >= 40 && data.bpm <= 240 &&
+             (!('scaleType' in data) || (data.scaleType is string && data.scaleType.size() <= 40)) &&
+             (!('trackCount' in data) || (data.trackCount is int && data.trackCount >= 0 && data.trackCount <= 64)) &&
+             (!('totalTrackedSeconds' in data) || (data.totalTrackedSeconds is int && data.totalTrackedSeconds >= 0 && data.totalTrackedSeconds <= 100000000)) &&
+             (!('completedTasks' in data) || (data.completedTasks is int && data.completedTasks >= 0 && data.completedTasks <= 500)) &&
+             (!('totalTasks' in data) || (data.totalTasks is int && data.totalTasks >= 0 && data.totalTasks <= 500)) &&
+             (!('notesSummary' in data) || (data.notesSummary is string && data.notesSummary.size() <= 2000)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidChatMessage(data) {
+      return data.projectId is string && isValidId(data.projectId) &&
+             data.senderUid is string && data.senderUid == request.auth.uid &&
+             data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 80 &&
+             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 10 &&
+             data.memberUids[0] is string &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 2000 &&
+             (!('barTag' in data) || (data.barTag is string && data.barTag.size() <= 24)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidGeminiMessage(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             data.role in ['user', 'model'] &&
+             data.mode in ['CHAT', 'LYRICS', 'MELODY', 'MIX'] &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 8000 &&
+             (!('melodyNotesCount' in data) || (data.melodyNotesCount is int && data.melodyNotesCount >= 0 && data.melodyNotesCount <= 128)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'themeVariant', 'createdAt', 'updatedAt']) &&
+                       isValidUserProfile(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'themeVariant', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+
+      match /geminiMessages/{messageId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(messageId) && request.auth.uid == userId;
+        allow list: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(messageId) &&
+                         request.auth.uid == userId &&
+                         incoming().keys().hasAll(['userId', 'role', 'mode', 'text', 'createdAt']) &&
+                         incoming().keys().hasOnly(['userId', 'role', 'mode', 'text', 'melodyNotesCount', 'createdAt']) &&
+                         isValidGeminiMessage(incoming());
+
+        allow update: if false;
+
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(messageId) && request.auth.uid == userId;
+      }
+    }
+
+    match /projects/{projectId} {
+      allow get: if isSignedIn() && isValidId(projectId) && request.auth.uid in existing().memberUids;
+      allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+      allow create: if isSignedIn() &&
+                       isValidId(projectId) &&
+                       incoming().ownerId == request.auth.uid &&
+                       request.auth.uid in incoming().memberUids &&
+                       incoming().keys().hasAll(['ownerId', 'memberUids', 'title', 'bpm', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['ownerId', 'memberUids', 'title', 'genre', 'bpm', 'scaleType', 'trackCount', 'totalTrackedSeconds', 'completedTasks', 'totalTasks', 'notesSummary', 'createdAt', 'updatedAt']) &&
+                       isValidCloudProject(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(projectId) &&
+                       isValidCloudProject(incoming()) &&
+                       request.auth.uid in existing().memberUids &&
+                       incoming().ownerId == existing().ownerId &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         (request.auth.uid == existing().ownerId &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'title', 'genre', 'bpm', 'scaleType', 'trackCount', 'totalTrackedSeconds', 'completedTasks', 'totalTasks', 'notesSummary', 'updatedAt'])) ||
+                         (incoming().memberUids == existing().memberUids &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['bpm', 'scaleType', 'trackCount', 'totalTrackedSeconds', 'completedTasks', 'totalTasks', 'notesSummary', 'updatedAt']))
+                       );
+
+      allow delete: if isSignedIn() && isValidId(projectId) && request.auth.uid == existing().ownerId;
+
+      match /messages/{messageId} {
+        allow get: if isSignedIn() && isValidId(projectId) && isValidId(messageId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && isValidId(projectId) && request.auth.uid in resource.data.memberUids;
+
+        allow create: if isSignedIn() &&
+                         isValidId(projectId) &&
+                         isValidId(messageId) &&
+                         incoming().projectId == projectId &&
+                         request.auth.uid in incoming().memberUids &&
+                         incoming().keys().hasAll(['projectId', 'senderUid', 'senderName', 'memberUids', 'text', 'createdAt']) &&
+                         incoming().keys().hasOnly(['projectId', 'senderUid', 'senderName', 'memberUids', 'text', 'barTag', 'createdAt']) &&
+                         isValidChatMessage(incoming()) &&
+                         exists(/databases/$(database)/documents/projects/$(projectId)) &&
+                         request.auth.uid in get(/databases/$(database)/documents/projects/$(projectId)).data.memberUids &&
+                         incoming().memberUids == get(/databases/$(database)/documents/projects/$(projectId)).data.memberUids;
+
+        allow update: if false;
+
+        allow delete: if isSignedIn() && isValidId(projectId) && isValidId(messageId) && request.auth.uid == existing().senderUid;
+      }
+    }
+  }
+}

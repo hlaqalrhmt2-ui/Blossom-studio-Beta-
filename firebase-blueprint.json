@@ -1,0 +1,86 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated Blossom Studio producer profile and cloud preferences",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner" },
+        "displayName": { "type": "string", "description": "Producer display name" },
+        "email": { "type": "string", "description": "Google account email (owner-only PII)" },
+        "themeVariant": { "type": "string", "description": "Studio dark theme variant name" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Client writes FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Client writes FieldValue.serverTimestamp()" }
+      },
+      "required": ["userId", "displayName", "createdAt", "updatedAt"]
+    },
+    "CloudProject": {
+      "title": "CloudProject",
+      "description": "Shared cloud-synced DAW project metadata and arrangement summary",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "description": "Creator Firebase Auth UID" },
+        "memberUids": { "type": "array", "description": "Bounded list of collaborator UIDs (max 10)" },
+        "title": { "type": "string", "description": "Project title" },
+        "genre": { "type": "string", "description": "Musical genre" },
+        "bpm": { "type": "integer", "description": "Project tempo 45..220" },
+        "scaleType": { "type": "string", "description": "Active scale or Arabic Maqam" },
+        "trackCount": { "type": "integer", "description": "Number of studio tracks" },
+        "totalTrackedSeconds": { "type": "integer", "description": "Accumulated studio work time" },
+        "completedTasks": { "type": "integer", "description": "Completed production tasks count" },
+        "totalTasks": { "type": "integer", "description": "Total production tasks count" },
+        "notesSummary": { "type": "string", "description": "Shared production notes and MIDI summary" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Client writes FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Client writes FieldValue.serverTimestamp()" }
+      },
+      "required": ["ownerId", "memberUids", "title", "bpm", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Real-time artist collaboration chat message scoped to a cloud project",
+      "type": "object",
+      "properties": {
+        "projectId": { "type": "string", "description": "Parent cloud project ID" },
+        "senderUid": { "type": "string", "description": "Author Firebase Auth UID" },
+        "senderName": { "type": "string", "description": "Author display name" },
+        "memberUids": { "type": "array", "description": "Denormalized collaborator UIDs from parent project" },
+        "text": { "type": "string", "description": "Message text" },
+        "barTag": { "type": "string", "description": "Optional timeline bar reference tag" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Client writes FieldValue.serverTimestamp()" }
+      },
+      "required": ["projectId", "senderUid", "senderName", "memberUids", "text", "createdAt"]
+    },
+    "GeminiThreadMessage": {
+      "title": "GeminiThreadMessage",
+      "description": "Saved Gemini AI producer chat history owned by a user",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID" },
+        "role": { "type": "string", "enum": ["user", "model"], "description": "Message author role" },
+        "mode": { "type": "string", "enum": ["CHAT", "LYRICS", "MELODY", "MIX"], "description": "AI Studio mode" },
+        "text": { "type": "string", "description": "Message content" },
+        "melodyNotesCount": { "type": "integer", "description": "Count of structured melody notes generated" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Client writes FieldValue.serverTimestamp()" }
+      },
+      "required": ["userId", "role", "mode", "text", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "UserProfile" },
+      "description": "Producer account profile and theme preferences"
+    },
+    "/projects/{projectId}": {
+      "schema": { "$ref": "CloudProject" },
+      "description": "Cloud-synced and collaborative studio projects"
+    },
+    "/projects/{projectId}/messages/{messageId}": {
+      "schema": { "$ref": "ChatMessage" },
+      "description": "Real-time collaboration chat messages per project"
+    },
+    "/users/{userId}/geminiMessages/{messageId}": {
+      "schema": { "$ref": "GeminiThreadMessage" },
+      "description": "Saved Gemini AI producer chat history per user"
+    }
+  }
+}
