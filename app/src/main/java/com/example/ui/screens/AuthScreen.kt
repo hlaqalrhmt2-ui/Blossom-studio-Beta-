@@ -118,10 +118,10 @@ fun AuthScreen(
                 modifier = Modifier.padding(24.dp)
             ) {
                 Image(
-                    painter = painterResource(R.drawable.blossom_prism_b_logo_1797967054345),
+                    painter = painterResource(R.drawable.img_blossom_b_logo_1797968832090),
                     contentDescription = "Blossom Studio Emblem",
                     modifier = Modifier
-                        .size(92.dp)
+                        .size(96.dp)
                         .clip(RoundedCornerShape(22.dp))
                         .border(1.5.dp, PrismSpectralBrush, RoundedCornerShape(22.dp))
                 )

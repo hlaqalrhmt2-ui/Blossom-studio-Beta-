@@ -60,11 +60,15 @@ import androidx.compose.ui.unit.sp
 import com.example.model.AudioRecordingClip
 import com.example.model.FxCategory
 import com.example.model.FxPresetCatalog
+import com.example.model.GenreKitPreset
+import com.example.model.GlobalGenreCatalog
 import com.example.model.InstrumentCatalog
 import com.example.model.InstrumentCategory
 import com.example.model.LoopLibrary
 import com.example.model.LoopTemplate
+import com.example.model.MainMusicGenre
 import com.example.model.SynthParams
+import com.example.model.WorldContinent
 import com.example.ui.components.HardwarePillToggle
 import com.example.ui.theme.LocalStudioPalette
 import com.example.ui.theme.StudioModuleHeaderStyle
@@ -82,18 +86,32 @@ fun BrowserAndLoopsScreen(
     onAddTrackWithPreset: (String) -> Unit,
     onApplyFxPreset: (Int, String) -> Unit,
     onApplyLoop: (LoopTemplate) -> Unit,
+    onApplyGenreKit: (GenreKitPreset, Boolean) -> Unit = { _, _ -> },
     onPlayAudioClip: (AudioRecordingClip) -> Unit,
     onRequestMicAndStart: () -> Unit,
     onStopMic: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalStudioPalette.current
-    var subTab by remember { mutableIntStateOf(0) } // 0 = 1000 Plugins, 1 = 600 FX, 2 = Loops, 3 = Mic Recorder
+    var subTab by remember { mutableIntStateOf(0) } // 0 = Global Genres, 1 = 1000 Plugins, 2 = 600 FX, 3 = Loops, 4 = Mic Recorder
     var pluginQuery by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf<InstrumentCategory?>(null) }
 
     var fxQuery by remember { mutableStateOf("") }
     var selectedFxCategory by remember { mutableStateOf<FxCategory?>(null) }
+
+    var genreQuery by remember { mutableStateOf("") }
+    var selectedMainGenre by remember { mutableStateOf<MainMusicGenre?>(null) }
+    var selectedSubGenre by remember { mutableStateOf<String?>(null) }
+    var selectedContinent by remember { mutableStateOf(WorldContinent.ALL) }
+
+    val availableSubGenres = remember(selectedMainGenre) {
+        GlobalGenreCatalog.subGenresFor(selectedMainGenre)
+    }
+
+    val filteredGenreKits = remember(selectedMainGenre, selectedSubGenre, selectedContinent, genreQuery) {
+        GlobalGenreCatalog.filter(selectedMainGenre, selectedSubGenre, selectedContinent, genreQuery)
+    }
 
     val filteredPresets = remember(pluginQuery, selectedCategory) {
         InstrumentCatalog.search(pluginQuery, selectedCategory)
@@ -117,36 +135,188 @@ fun BrowserAndLoopsScreen(
         ) {
             Text("LIBRARY", style = StudioModuleHeaderStyle, color = palette.accent)
             HardwarePillToggle(
-                label = "الآلات (${InstrumentCatalog.allPresets.size})",
+                label = "الأنواع العالمية (${GlobalGenreCatalog.kits.size})",
                 active = subTab == 0,
+                activeColor = palette.accent,
                 onClick = { subTab = 0 },
+                modifier = Modifier.testTag("subtab_genres")
+            )
+            HardwarePillToggle(
+                label = "الآلات (${InstrumentCatalog.allPresets.size})",
+                active = subTab == 1,
+                onClick = { subTab = 1 },
                 modifier = Modifier.testTag("subtab_plugins")
             )
             HardwarePillToggle(
                 label = "مؤثرات FX (${FxPresetCatalog.allPresets.size})",
-                active = subTab == 1,
+                active = subTab == 2,
                 activeColor = palette.ledCyan,
-                onClick = { subTab = 1 },
+                onClick = { subTab = 2 },
                 modifier = Modifier.testTag("subtab_fx_library")
             )
             HardwarePillToggle(
                 label = "Loops (${LoopLibrary.templates.size})",
-                active = subTab == 2,
+                active = subTab == 3,
                 activeColor = palette.ledBlue,
-                onClick = { subTab = 2 },
+                onClick = { subTab = 3 },
                 modifier = Modifier.testTag("subtab_loops")
             )
             HardwarePillToggle(
                 label = "التسجيل الحي",
-                active = subTab == 3,
+                active = subTab == 4,
                 activeColor = palette.ledRed,
-                onClick = { subTab = 3 },
+                onClick = { subTab = 4 },
                 modifier = Modifier.testTag("subtab_recorder")
             )
         }
 
         when (subTab) {
             0 -> {
+                // Hierarchical Global Genre Browser: Genre -> Subgenre -> World Continent -> Search
+                OutlinedTextField(
+                    value = genreQuery,
+                    onValueChange = { genreQuery = it },
+                    placeholder = { Text("ابحث عن أي نوع موسيقي (Trap, Drill, Funk, Rock, Afrobeats, K-Pop)...") },
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = palette.textMuted) },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = palette.accent,
+                        unfocusedBorderColor = palette.border,
+                        focusedContainerColor = palette.recessed,
+                        unfocusedContainerColor = palette.recessed
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .testTag("genre_search_input")
+                )
+
+                // Tier 1: Main Genre
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 10.dp, vertical = 2.dp)
+                ) {
+                    HardwarePillToggle(
+                        label = "كل الأنواع",
+                        active = selectedMainGenre == null,
+                        onClick = {
+                            selectedMainGenre = null
+                            selectedSubGenre = null
+                        }
+                    )
+                    MainMusicGenre.entries.forEach { g ->
+                        HardwarePillToggle(
+                            label = g.titleAr,
+                            active = selectedMainGenre == g,
+                            activeColor = Color(g.colorHex),
+                            onClick = {
+                                selectedMainGenre = g
+                                selectedSubGenre = null
+                            }
+                        )
+                    }
+                }
+
+                // Tier 2: Subgenre cascade (e.g. Trap, Drill, Boom Bap, West Coast, Phonk...)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 10.dp, vertical = 2.dp)
+                ) {
+                    HardwarePillToggle(
+                        label = "كل الفروع",
+                        active = selectedSubGenre == null,
+                        activeColor = palette.ledCyan,
+                        onClick = { selectedSubGenre = null }
+                    )
+                    availableSubGenres.forEach { sub ->
+                        HardwarePillToggle(
+                            label = sub,
+                            active = selectedSubGenre == sub,
+                            activeColor = palette.ledCyan,
+                            onClick = { selectedSubGenre = sub }
+                        )
+                    }
+                }
+
+                // Tier 3: World Continents
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 10.dp, vertical = 2.dp)
+                ) {
+                    WorldContinent.entries.forEach { c ->
+                        HardwarePillToggle(
+                            label = c.titleAr,
+                            active = selectedContinent == c,
+                            activeColor = palette.ledGreen,
+                            onClick = { selectedContinent = c }
+                        )
+                    }
+                }
+
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    items(filteredGenreKits, key = { it.id }) { kit ->
+                        val col = Color(kit.mainGenre.colorHex)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(palette.panel)
+                                .border(0.75.dp, palette.border, RoundedCornerShape(8.dp))
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(col))
+                                    Text(
+                                        text = "${kit.titleAr} • ${kit.titleEn}",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = palette.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Text(
+                                    text = "${kit.mainGenre.titleAr} › ${kit.subGenre} • ${kit.continent.titleAr} • ${kit.bpm} BPM • ${kit.stepsByPreset.size} قنوات",
+                                    style = StudioMonoStyle.copy(fontSize = 9.sp),
+                                    color = palette.textMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                HardwarePillToggle(
+                                    label = "إضافة للـ Rack",
+                                    active = true,
+                                    activeColor = col,
+                                    onClick = { onApplyGenreKit(kit, false) },
+                                    modifier = Modifier.testTag("add_genre_${kit.id}")
+                                )
+                                HardwarePillToggle(
+                                    label = "استبدال",
+                                    active = false,
+                                    activeColor = palette.ledAmber,
+                                    onClick = { onApplyGenreKit(kit, true) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            1 -> {
                 OutlinedTextField(
                     value = pluginQuery,
                     onValueChange = { pluginQuery = it },
@@ -250,7 +420,7 @@ fun BrowserAndLoopsScreen(
                 }
             }
 
-            1 -> {
+            2 -> {
                 val targetChLabel = if (selectedMixerChannel == 0) "MASTER" else "CH %02d".format(selectedMixerChannel)
                 OutlinedTextField(
                     value = fxQuery,
@@ -351,7 +521,7 @@ fun BrowserAndLoopsScreen(
                 }
             }
 
-            2 -> {
+            3 -> {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize().padding(10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -400,7 +570,7 @@ fun BrowserAndLoopsScreen(
                 }
             }
 
-            3 -> {
+            4 -> {
                 Column(
                     modifier = Modifier
                         .fillMaxSize()

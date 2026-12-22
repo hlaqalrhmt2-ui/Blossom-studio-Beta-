@@ -4,27 +4,28 @@ import androidx.compose.runtime.Immutable
 
 enum class StudioTab(val titleAr: String, val titleEn: String) {
     CHANNEL_RACK("الإيقاع", "RACK"),
+    MPC_PADS("FPC / MPC", "PADS"),
     PIANO_ROLL("البيانو", "PIANO"),
     MIXER("الميكسر", "MIXER"),
     PLAYLIST("الترتيب", "SONG"),
-    BROWSER("الآلات", "PLUGINS"),
+    BROWSER("الأنواع", "GENRES"),
     PROJECTS("المشاريع", "PROJECT"),
     COLLAB_AI("سحابة/AI", "CLOUD/AI")
 }
 
 enum class ScaleType(val labelAr: String, val labelEn: String, val intervals: List<Int>) {
     CHROMATIC("كروماتيك", "Chromatic", (0..11).toList()),
+    MAJOR("مايجور (C Major)", "Major", listOf(0, 2, 4, 5, 7, 9, 11)),
     MINOR("ماينور طبيعي", "Minor", listOf(0, 2, 3, 5, 7, 8, 10)),
-    MAJOR("مايجور", "Major", listOf(0, 2, 4, 5, 7, 9, 11)),
+    PENTATONIC_MINOR("خماسي ماينور", "Pentatonic", listOf(0, 3, 5, 7, 10)),
+    HARMONIC_MINOR("ماينور توافقي", "Harm. Minor", listOf(0, 2, 3, 5, 7, 8, 11)),
+    DORIAN("دوريان", "Dorian", listOf(0, 2, 3, 5, 7, 9, 10)),
+    PHRYGIAN("فريجيان", "Phrygian", listOf(0, 1, 3, 5, 7, 8, 10)),
     HIJAZ("مقام حجاز", "Maqam Hijaz", listOf(0, 1, 4, 5, 7, 8, 11)),
     BAYATI("مقام بياتي", "Maqam Bayati", listOf(0, 2, 3, 5, 7, 8, 10)),
     RAST("مقام راست", "Maqam Rast", listOf(0, 2, 4, 5, 7, 9, 10)),
     KURD("مقام كرد", "Maqam Kurd", listOf(0, 1, 3, 5, 7, 8, 10)),
-    NAHAWAND("مقام نهاوند", "Maqam Nahawand", listOf(0, 2, 3, 5, 7, 8, 11)),
-    PENTATONIC_MINOR("خماسي ماينور", "Pentatonic", listOf(0, 3, 5, 7, 10)),
-    HARMONIC_MINOR("ماينور توافقي", "Harm. Minor", listOf(0, 2, 3, 5, 7, 8, 11)),
-    DORIAN("دوريان", "Dorian", listOf(0, 2, 3, 5, 7, 9, 10)),
-    PHRYGIAN("فريجيان", "Phrygian", listOf(0, 1, 3, 5, 7, 8, 10))
+    NAHAWAND("مقام نهاوند", "Maqam Nahawand", listOf(0, 2, 3, 5, 7, 8, 11))
 }
 
 enum class FxType(val labelAr: String, val labelEn: String) {
@@ -35,7 +36,8 @@ enum class FxType(val labelAr: String, val labelEn: String) {
     DELAY("تأخير", "Stereo Delay"),
     CHORUS("كوروس", "Chorus"),
     BITCRUSHER("بت كراشر", "Bitcrusher"),
-    FILTER("فلتر", "Res. Filter")
+    FILTER("فلتر", "Res. Filter"),
+    STEREO_WIDENER("توسيع ستيريو", "Stereo Widener")
 }
 
 @Immutable
@@ -52,11 +54,11 @@ data class FxSlot(
 data class MixerChannel(
     val index: Int, // 0 = Master, 1..16 = Track Inserts
     val label: String,
-    val volume: Float = 0.8f, // 0..1.25 (~+2dB)
-    val pan: Float = 0f, // -1..1
+    val volume: Float = 0.8f,
+    val pan: Float = 0f,
     val muted: Boolean = false,
     val solo: Boolean = false,
-    val eqLow: Float = 0f, // -1..1
+    val eqLow: Float = 0f,
     val eqMid: Float = 0f,
     val eqHigh: Float = 0f,
     val fxSlots: List<FxSlot> = defaultFxRack()
@@ -66,11 +68,12 @@ fun defaultFxRack(): List<FxSlot> = FxType.entries.mapIndexed { idx, type ->
     FxSlot(
         id = "fx_$idx",
         type = type,
-        enabled = type == FxType.REVERB && false,
+        enabled = false,
         wetMix = when (type) {
             FxType.REVERB -> 0.25f
             FxType.DELAY -> 0.22f
             FxType.COMPRESSOR -> 0.45f
+            FxType.STEREO_WIDENER -> 0.40f
             else -> 0.30f
         },
         paramA = 0.5f,
@@ -107,11 +110,29 @@ data class StudioTrack(
     val solo: Boolean = false,
     val steps: List<StepCell> = List(32) { StepCell() },
     val notes: List<PianoNote> = emptyList(),
-    val synthOverrides: SynthParams? = null
+    val synthOverrides: SynthParams? = null,
+    val samplePath: String? = null
 ) {
     fun effectiveParams(): SynthParams =
         synthOverrides ?: InstrumentCatalog.findById(presetId).params
 }
+
+@Immutable
+data class MpcPad(
+    val index: Int, // 0..15 in active bank
+    val bank: Int,  // 0=A, 1=B, 2=C, 3=D
+    val name: String,
+    val presetId: String,
+    val colorIndex: Int,
+    val midiNote: Int = 60,
+    val pitchSemitones: Float = 0f,
+    val gain: Float = 0.90f,
+    val pan: Float = 0f,
+    val chokeGroup: Int = 0, // 1 = Hi-Hat choke group
+    val mixerChannel: Int = 1,
+    val samplePath: String? = null,
+    val sampleName: String? = null
+)
 
 @Immutable
 data class PatternData(
@@ -208,11 +229,11 @@ enum class ShortcutAction(val labelAr: String, val labelEn: String) {
 data class StudioProject(
     val id: String,
     val title: String,
-    val genre: String = "Trap / Oriental",
-    val bpm: Int = 124,
-    val swing: Float = 0.08f,
+    val genre: String = "Blank / Custom",
+    val bpm: Int = 120,
+    val swing: Float = 0f,
     val scaleRoot: Int = 0, // C
-    val scaleType: ScaleType = ScaleType.HIJAZ,
+    val scaleType: ScaleType = ScaleType.MAJOR,
     val stepCount: Int = 16,
     val activePatternId: Int = 1,
     val deadlineAtMs: Long? = null,
@@ -224,7 +245,8 @@ data class StudioProject(
     val playlistClips: List<PlaylistClip> = emptyList(),
     val audioClips: List<AudioRecordingClip> = emptyList(),
     val tasks: List<ProjectTask> = emptyList(),
-    val timeLogs: List<TimeLogEntry> = emptyList()
+    val timeLogs: List<TimeLogEntry> = emptyList(),
+    val mpcPads: List<MpcPad> = defaultMpcPads()
 )
 
 fun defaultMixerChannels(): List<MixerChannel> = List(17) { idx ->
@@ -234,24 +256,74 @@ fun defaultMixerChannels(): List<MixerChannel> = List(17) { idx ->
             label = "MASTER",
             volume = 0.85f,
             fxSlots = defaultFxRack().map { slot ->
-                if (slot.type == FxType.COMPRESSOR) slot.copy(enabled = true, wetMix = 0.45f) else slot
+                if (slot.type == FxType.COMPRESSOR) slot.copy(enabled = true, wetMix = 0.35f) else slot
             }
         )
     } else {
         MixerChannel(
             index = idx,
             label = "CH %02d".format(idx),
-            volume = 0.8f
+            volume = 0.82f
         )
     }
 }
 
 fun defaultPatterns(): List<PatternData> = listOf(
-    PatternData(1, "Pattern 1 • إيقاع", 0, 16),
-    PatternData(2, "Pattern 2 • لحن", 1, 16),
-    PatternData(3, "Pattern 3 • باص", 2, 16),
-    PatternData(4, "Pattern 4 • بريك", 3, 16)
+    PatternData(1, "Pattern 1", 0, 16),
+    PatternData(2, "Pattern 2", 1, 16),
+    PatternData(3, "Pattern 3", 2, 16),
+    PatternData(4, "Pattern 4", 3, 16)
 )
+
+/**
+ * Default 64 FPC/MPC pads (4 Banks: A Drums, B Percussion/808, C Chords/Keys, D Leads/FX).
+ */
+fun defaultMpcPads(): List<MpcPad> = buildList(64) {
+    val bankA = listOf(
+        Triple("Kick 808", "drum_2", 0), Triple("Kick Punch", "drum_1", 0), Triple("Snare Tight", "drum_10", 2), Triple("Clap Layer", "drum_12", 2),
+        Triple("Closed Hat", "drum_14", 3), Triple("Open Hat", "drum_15", 3), Triple("Rim Shot", "drum_17", 4), Triple("Crash Cymb", "drum_16", 5),
+        Triple("808 Sub C", "drum_5", 1), Triple("808 Slide", "drum_6", 1), Triple("Perc Shaker", "drum_18", 6), Triple("Tom Low", "drum_4", 7),
+        Triple("Snare Trap", "drum_9", 2), Triple("Boom Kick", "drum_3", 0), Triple("Hi-Hat Roll", "drum_13", 3), Triple("FX Impact", "fx_1", 5)
+    )
+    bankA.forEachIndexed { i, (name, pid, col) ->
+        val choke = if (pid == "drum_14" || pid == "drum_15" || pid == "drum_13") 1 else 0
+        add(
+            MpcPad(
+                index = i, bank = 0, name = name, presetId = pid, colorIndex = col,
+                midiNote = InstrumentCatalog.findById(pid).params.baseMidiNote,
+                chokeGroup = choke, mixerChannel = (i % 8) + 1
+            )
+        )
+    }
+
+    val bankB = listOf(
+        "drum_4", "drum_6", "drum_7", "drum_8",
+        "arab_4", "arab_5", "arab_6", "arab_13",
+        "drum_16", "drum_17", "drum_18", "drum_11",
+        "sub_1", "sub_2", "bass_1", "bass_4"
+    )
+    bankB.forEachIndexed { i, pid ->
+        val p = InstrumentCatalog.findById(pid)
+        add(MpcPad(i, 1, p.nameEn.take(12), pid, (i + 2) % 8, p.params.baseMidiNote, mixerChannel = (i % 8) + 1))
+    }
+
+    val cNotes = listOf(48, 50, 52, 53, 55, 57, 59, 60, 62, 64, 65, 67, 69, 71, 72, 74)
+    cNotes.forEachIndexed { i, midi ->
+        val pid = if (i < 8) "keys_1" else "ep_1"
+        add(MpcPad(i, 2, midiNoteToLabel(midi), pid, (i + 4) % 8, midiNote = midi, mixerChannel = 9 + (i % 4)))
+    }
+
+    val dPresets = listOf(
+        "lead_1", "lead_2", "edm_1", "pad_1",
+        "pluck_1", "gtr_1", "brass_1", "str_1",
+        "bell_1", "vox_1", "chip_1", "cine_1",
+        "fx_1", "fx_2", "world_1", "amb_1"
+    )
+    dPresets.forEachIndexed { i, pid ->
+        val p = InstrumentCatalog.findById(pid)
+        add(MpcPad(i, 3, p.nameEn.take(12), pid, (i + 1) % 8, p.params.baseMidiNote, mixerChannel = 13 + (i % 4)))
+    }
+}
 
 object LoopLibrary {
     val templates: List<LoopTemplate> = listOf(
@@ -346,150 +418,46 @@ object LoopLibrary {
             )
         ),
         LoopTemplate(
-            id = "loop_khaliji_samri",
-            titleAr = "إيقاع خليجي معاصر",
-            titleEn = "Khaliji Modern",
-            genre = "Arabic",
-            bpm = 104,
+            id = "loop_funk_groove",
+            titleAr = "فانك غروف حيوي",
+            titleEn = "Funk Pocket",
+            genre = "Funk",
+            bpm = 116,
             stepsByPreset = listOf(
-                "arab_13" to listOf(0, 6, 12),
-                "arab_5" to listOf(4, 10, 14),
-                "arab_6" to listOf(0, 2, 4, 6, 8, 10, 12, 14),
-                "drum_12" to listOf(4, 12)
+                "drum_1" to listOf(0, 6, 10),
+                "drum_10" to listOf(4, 12, 15),
+                "drum_14" to listOf(0, 2, 4, 6, 8, 10, 12, 14),
+                "bass_1" to listOf(0, 3, 6, 10, 14)
             )
         )
     )
 }
 
 object DefaultProjectFactory {
-    fun createStarterProject(id: String = "proj_starter_1", title: String = "مشروع ليلي — حجاز"): StudioProject {
-        fun steps(vararg on: Int): List<StepCell> = List(32) { idx ->
-            StepCell(active = idx in on, velocity = if (idx % 4 == 0) 0.95f else 0.78f)
-        }
-
-        val tracks = listOf(
-            StudioTrack(
-                id = "t_kick",
-                name = "Kick • كيك تراب",
-                presetId = "drum_2",
-                colorIndex = 0,
-                mixerChannel = 1,
-                volume = 0.92f,
-                steps = steps(0, 7, 10, 16, 23, 26)
-            ),
-            StudioTrack(
-                id = "t_808",
-                name = "808 • ساب عميق",
-                presetId = "drum_5",
-                colorIndex = 1,
-                mixerChannel = 2,
-                volume = 0.85f,
-                steps = steps(0, 10, 16, 24, 28),
-                notes = listOf(
-                    PianoNote("n1", 36, 0, 6, 0.9f),
-                    PianoNote("n2", 37, 10, 4, 0.85f),
-                    PianoNote("n3", 40, 14, 2, 0.8f)
-                )
-            ),
-            StudioTrack(
-                id = "t_snare",
-                name = "Snare • سنير حاد",
-                presetId = "drum_10",
-                colorIndex = 2,
-                mixerChannel = 3,
-                volume = 0.82f,
-                steps = steps(4, 12, 20, 28)
-            ),
-            StudioTrack(
-                id = "t_hat",
-                name = "HiHat • هاي هات",
-                presetId = "drum_14",
-                colorIndex = 3,
-                mixerChannel = 4,
-                volume = 0.68f,
-                steps = steps(0, 2, 4, 6, 7, 8, 10, 12, 14, 15, 16, 18, 20, 22, 24, 26, 28, 30)
-            ),
-            StudioTrack(
-                id = "t_oud",
-                name = "Oud • عود شرقي",
-                presetId = "arab_1",
-                colorIndex = 4,
-                mixerChannel = 5,
-                volume = 0.78f,
-                steps = steps(0, 3, 6, 10, 12),
-                notes = listOf(
-                    PianoNote("o1", 60, 0, 3, 0.88f),
-                    PianoNote("o2", 61, 3, 3, 0.80f),
-                    PianoNote("o3", 64, 6, 2, 0.92f),
-                    PianoNote("o4", 65, 8, 2, 0.85f),
-                    PianoNote("o5", 64, 10, 2, 0.88f),
-                    PianoNote("o6", 61, 12, 2, 0.76f),
-                    PianoNote("o7", 60, 14, 2, 0.90f)
-                )
-            ),
-            StudioTrack(
-                id = "t_darbuka",
-                name = "Darbuka • دربكة",
-                presetId = "arab_4",
-                colorIndex = 5,
-                mixerChannel = 6,
-                volume = 0.74f,
-                steps = steps(0, 2, 8, 16, 18, 24)
-            )
-        )
-
-        val clips = listOf(
-            PlaylistClip("c1", 0, 0, 4, 1, "Intro Beat", 0),
-            PlaylistClip("c2", 0, 4, 4, 1, "Drop Beat", 0),
-            PlaylistClip("c3", 1, 2, 6, 2, "Oud Hijaz", 4),
-            PlaylistClip("c4", 2, 4, 4, 3, "808 Sub Line", 1)
-        )
-
-        val tasks = listOf(
-            ProjectTask("task_1", "ضبط إيقاع الكيك والـ 808", TaskStage.COMPOSITION, completed = true),
-            ProjectTask("task_2", "تسجيل لازمة العود على مقام حجاز", TaskStage.RECORDING, completed = false, priorityHigh = true),
-            ProjectTask("task_3", "موازنة مستويات الميكسر وإضافة Reverb", TaskStage.MIXING, completed = false),
-            ProjectTask("task_4", "تصدير Stems بصيغة WAV للمراجعة", TaskStage.MASTERING, completed = false)
-        )
-
-        val mixer = defaultMixerChannels().map { ch ->
-            when (ch.index) {
-                5 -> ch.copy(
-                    fxSlots = ch.fxSlots.map { fx ->
-                        if (fx.type == FxType.REVERB) fx.copy(enabled = true, wetMix = 0.34f)
-                        else if (fx.type == FxType.DELAY) fx.copy(enabled = true, wetMix = 0.20f)
-                        else fx
-                    }
-                )
-                2 -> ch.copy(
-                    fxSlots = ch.fxSlots.map { fx ->
-                        if (fx.type == FxType.DISTORTION) fx.copy(enabled = true, wetMix = 0.28f) else fx
-                    }
-                )
-                else -> ch
-            }
-        }
-
+    /**
+     * Neutral completely blank C Major starter project — zero forced maqams, zero preloaded tracks.
+     */
+    fun createStarterProject(id: String = "proj_blank_${System.currentTimeMillis()}", title: String = "مشروع جديد"): StudioProject {
         return StudioProject(
             id = id,
             title = title,
-            genre = "Oriental Trap",
-            bpm = 128,
-            swing = 0.12f,
-            scaleRoot = 0,
-            scaleType = ScaleType.HIJAZ,
+            genre = "Custom",
+            bpm = 120,
+            swing = 0f,
+            scaleRoot = 0, // C
+            scaleType = ScaleType.MAJOR,
             stepCount = 16,
             activePatternId = 1,
-            deadlineAtMs = System.currentTimeMillis() + 3L * 24 * 60 * 60 * 1000,
-            totalTrackedSeconds = 2460L,
-            tracks = tracks,
-            mixerChannels = mixer,
-            playlistClips = clips,
-            tasks = tasks,
-            timeLogs = listOf(
-                TimeLogEntry("tl_1", 1500L, "بناء الإيقاع الأساسي", System.currentTimeMillis() - 86_400_000L),
-                TimeLogEntry("tl_2", 960L, "تعديل ألحان العود", System.currentTimeMillis() - 3_600_000L)
-            )
+            deadlineAtMs = null,
+            totalTrackedSeconds = 0L,
+            tracks = emptyList(),
+            mixerChannels = defaultMixerChannels(),
+            patterns = defaultPatterns(),
+            playlistClips = emptyList(),
+            audioClips = emptyList(),
+            tasks = emptyList(),
+            timeLogs = emptyList(),
+            mpcPads = defaultMpcPads()
         )
     }
 }

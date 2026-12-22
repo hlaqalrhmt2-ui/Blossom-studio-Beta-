@@ -44,6 +44,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.audio.AudioTelemetry
 import com.example.R
 import com.example.ui.theme.LocalStudioPalette
 import com.example.ui.theme.PrismSpectralBrush
@@ -60,6 +61,9 @@ fun StudioTransportBar(
     isRecording: Boolean,
     metronomeEnabled: Boolean,
     waveform: FloatArray,
+    telemetry: AudioTelemetry = AudioTelemetry(),
+    desktopZoom: Float = 1.0f,
+    onDesktopZoomChange: (Float) -> Unit = {},
     onPlayPause: () -> Unit,
     onStop: () -> Unit,
     onRecordToggle: () -> Unit,
@@ -194,10 +198,10 @@ fun StudioTransportBar(
                 .padding(horizontal = 8.dp, vertical = 3.dp)
         ) {
             Image(
-                painter = painterResource(R.drawable.blossom_prism_b_logo_1797967054345),
+                painter = painterResource(R.drawable.img_blossom_b_logo_1797968832090),
                 contentDescription = "Blossom Studio",
                 modifier = Modifier
-                    .size(20.dp)
+                    .size(22.dp)
                     .clip(RoundedCornerShape(5.dp))
             )
             Text(
@@ -263,6 +267,38 @@ fun StudioTransportBar(
                 text = "SWING ${(swing * 100).toInt()}%",
                 style = StudioMonoStyle.copy(fontSize = 10.sp),
                 color = palette.textMuted
+            )
+
+            // Live Audio Engine telemetry (throttled ~30 fps, zero render-thread impact)
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(palette.panelAlt)
+                    .border(0.75.dp, palette.border, RoundedCornerShape(4.dp))
+                    .padding(horizontal = 6.dp, vertical = 3.dp)
+            ) {
+                Text(
+                    text = "${telemetry.sampleRateHz / 1000}kHz • ${"%.0f".format(telemetry.latencyMs)}ms • CPU ${telemetry.dspCpuPercent}% • V:${telemetry.activeVoices}",
+                    style = StudioMonoStyle.copy(fontSize = 9.sp),
+                    color = if (telemetry.dspCpuPercent > 75) palette.ledRed else palette.ledCyan
+                )
+            }
+
+            // Desktop viewport scale toggle for compact Android screens
+            HardwarePillToggle(
+                label = "${(desktopZoom * 100).toInt()}%",
+                active = desktopZoom != 1.0f,
+                activeColor = palette.ledBlue,
+                onClick = {
+                    val next = when {
+                        desktopZoom < 0.8f -> 0.85f
+                        desktopZoom < 0.95f -> 1.0f
+                        desktopZoom < 1.1f -> 1.15f
+                        else -> 0.75f
+                    }
+                    onDesktopZoomChange(next)
+                },
+                modifier = Modifier.testTag("desktop_zoom_toggle")
             )
 
             IconButton(onClick = onUndo) {

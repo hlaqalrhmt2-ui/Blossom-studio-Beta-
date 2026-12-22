@@ -8,6 +8,8 @@ import com.example.model.DefaultProjectFactory
 import com.example.model.FxSlot
 import com.example.model.FxType
 import com.example.model.MixerChannel
+import com.example.model.LoopTemplate
+import com.example.model.MpcPad
 import com.example.model.PatternData
 import com.example.model.PianoNote
 import com.example.model.PlaylistClip
@@ -20,6 +22,7 @@ import com.example.model.TaskStage
 import com.example.model.TimeLogEntry
 import com.example.model.defaultFxRack
 import com.example.model.defaultMixerChannels
+import com.example.model.defaultMpcPads
 import com.example.model.defaultPatterns
 import org.json.JSONArray
 import org.json.JSONObject
@@ -154,6 +157,7 @@ class ProjectStore(private val context: Context) {
                     put("pan", t.pan.toDouble())
                     put("muted", t.muted)
                     put("solo", t.solo)
+                    if (t.samplePath != null) put("samplePath", t.samplePath)
                     put("steps", JSONArray().apply {
                         t.steps.forEach { st ->
                             put(JSONObject().apply {
@@ -258,6 +262,26 @@ class ProjectStore(private val context: Context) {
             }
         })
 
+        o.put("mpcPads", JSONArray().apply {
+            p.mpcPads.forEach { pad ->
+                put(JSONObject().apply {
+                    put("i", pad.index)
+                    put("b", pad.bank)
+                    put("n", pad.name)
+                    put("pid", pad.presetId)
+                    put("c", pad.colorIndex)
+                    put("m", pad.midiNote)
+                    put("ps", pad.pitchSemitones.toDouble())
+                    put("g", pad.gain.toDouble())
+                    put("pan", pad.pan.toDouble())
+                    put("ch", pad.chokeGroup)
+                    put("mx", pad.mixerChannel)
+                    if (pad.samplePath != null) put("sp", pad.samplePath)
+                    if (pad.sampleName != null) put("sn", pad.sampleName)
+                })
+            }
+        })
+
         return o.toString()
     }
 
@@ -297,7 +321,8 @@ class ProjectStore(private val context: Context) {
                         muted = t.optBoolean("muted", false),
                         solo = t.optBoolean("solo", false),
                         steps = steps,
-                        notes = notes
+                        notes = notes,
+                        samplePath = if (t.has("samplePath")) t.optString("samplePath") else null
                     )
                 )
             }
@@ -364,13 +389,39 @@ class ProjectStore(private val context: Context) {
             }
         }
 
-        val scaleType = ScaleType.entries.firstOrNull { it.name == o.optString("scaleType") } ?: ScaleType.HIJAZ
+        val mpcPads = mutableListOf<MpcPad>()
+        val pArr = o.optJSONArray("mpcPads")
+        if (pArr != null && pArr.length() > 0) {
+            for (i in 0 until pArr.length()) {
+                val po = pArr.getJSONObject(i)
+                mpcPads.add(
+                    MpcPad(
+                        index = po.optInt("i", i % 16),
+                        bank = po.optInt("b", i / 16),
+                        name = po.optString("n", "Pad ${i + 1}"),
+                        presetId = po.optString("pid", "drum_1"),
+                        colorIndex = po.optInt("c", i % 8),
+                        midiNote = po.optInt("m", 60),
+                        pitchSemitones = po.optDouble("ps", 0.0).toFloat(),
+                        gain = po.optDouble("g", 0.9).toFloat(),
+                        pan = po.optDouble("pan", 0.0).toFloat(),
+                        chokeGroup = po.optInt("ch", 0),
+                        mixerChannel = po.optInt("mx", 1),
+                        samplePath = if (po.has("sp")) po.optString("sp") else null,
+                        sampleName = if (po.has("sn")) po.optString("sn") else null
+                    )
+                )
+            }
+        }
+        val finalPads = if (mpcPads.size == 64) mpcPads else defaultMpcPads()
+
+        val scaleType = ScaleType.entries.firstOrNull { it.name == o.optString("scaleType") } ?: ScaleType.MAJOR
         return StudioProject(
             id = o.getString("id"),
             title = o.getString("title"),
-            genre = o.optString("genre", "Oriental Trap"),
-            bpm = o.optInt("bpm", 124),
-            swing = o.optDouble("swing", 0.08).toFloat(),
+            genre = o.optString("genre", "Custom"),
+            bpm = o.optInt("bpm", 120),
+            swing = o.optDouble("swing", 0.0).toFloat(),
             scaleRoot = o.optInt("scaleRoot", 0),
             scaleType = scaleType,
             stepCount = o.optInt("stepCount", 16),
@@ -384,7 +435,8 @@ class ProjectStore(private val context: Context) {
             playlistClips = clips,
             audioClips = audioClips,
             tasks = tasks,
-            timeLogs = logs
+            timeLogs = logs,
+            mpcPads = finalPads
         )
     }
 }

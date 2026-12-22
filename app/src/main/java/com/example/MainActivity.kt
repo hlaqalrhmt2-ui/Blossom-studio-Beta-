@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GridView
@@ -66,9 +67,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -87,6 +90,7 @@ import com.example.ui.screens.CollabAndAiScreen
 import com.example.ui.screens.ExportProjectDialog
 import com.example.ui.screens.KeyboardShortcutsDialog
 import com.example.ui.screens.MixerAndFxScreen
+import com.example.ui.screens.MpcPadsScreen
 import com.example.ui.screens.PianoRollScreen
 import com.example.ui.screens.PlaylistScreen
 import com.example.ui.screens.ProjectsAndProductivityScreen
@@ -166,7 +170,7 @@ class MainActivity : ComponentActivity() {
 
 private val COMPACT_NAV_TABS = listOf(
     StudioTab.CHANNEL_RACK,
-    StudioTab.PIANO_ROLL,
+    StudioTab.MPC_PADS,
     StudioTab.MIXER,
     StudioTab.BROWSER,
     StudioTab.COLLAB_AI
@@ -174,6 +178,7 @@ private val COMPACT_NAV_TABS = listOf(
 
 private fun StudioTab.icon(): ImageVector = when (this) {
     StudioTab.CHANNEL_RACK -> Icons.Filled.GridView
+    StudioTab.MPC_PADS -> Icons.Filled.Apps
     StudioTab.PIANO_ROLL -> Icons.Filled.Piano
     StudioTab.MIXER -> Icons.Filled.Tune
     StudioTab.PLAYLIST -> Icons.Filled.ViewTimeline
@@ -205,6 +210,14 @@ fun BlossomStudioApp(
     val currentBar by viewModel.audioEngine.currentBar.collectAsStateWithLifecycle()
     val channelMeters by viewModel.audioEngine.channelMeters.collectAsStateWithLifecycle()
     val waveform by viewModel.audioEngine.waveformBuffer.collectAsStateWithLifecycle()
+    val padHitPulses by viewModel.audioEngine.padHitPulses.collectAsStateWithLifecycle()
+    val audioTelemetry by viewModel.audioEngine.telemetry.collectAsStateWithLifecycle()
+    val selectedMpcBank by viewModel.selectedMpcBank.collectAsStateWithLifecycle()
+    val mpcLiveRecord by viewModel.mpcLiveRecord.collectAsStateWithLifecycle()
+    val mpcQuantize by viewModel.mpcQuantize.collectAsStateWithLifecycle()
+    val mpcNoteRepeatDiv by viewModel.mpcNoteRepeatDiv.collectAsStateWithLifecycle()
+    val sampleImporting by viewModel.sampleImporting.collectAsStateWithLifecycle()
+    val desktopZoom by viewModel.desktopZoom.collectAsStateWithLifecycle()
     val isRecording by viewModel.recorder.isRecording.collectAsStateWithLifecycle()
     val micLevel by viewModel.recorder.inputLevel.collectAsStateWithLifecycle()
     val recordingElapsedMs by viewModel.recorder.elapsedMs.collectAsStateWithLifecycle()
@@ -336,6 +349,9 @@ fun BlossomStudioApp(
                         isRecording = isRecording,
                         metronomeEnabled = metronomeEnabled,
                         waveform = waveform,
+                        telemetry = audioTelemetry,
+                        desktopZoom = desktopZoom,
+                        onDesktopZoomChange = viewModel::setDesktopZoom,
                         compact = !isWide,
                         onPlayPause = viewModel::togglePlayPause,
                         onStop = viewModel::stopPlayback,
@@ -363,6 +379,13 @@ fun BlossomStudioApp(
                             .horizontalScroll(rememberScrollState())
                             .padding(horizontal = 8.dp, vertical = 4.dp)
                     ) {
+                        HardwarePillToggle(
+                            label = "البيانو • PIANO",
+                            active = activeTab == StudioTab.PIANO_ROLL,
+                            activeColor = palette.ledGreen,
+                            onClick = { viewModel.selectTab(StudioTab.PIANO_ROLL) },
+                            modifier = Modifier.testTag("quick_tab_PIANO_ROLL")
+                        )
                         HardwarePillToggle(
                             label = "الترتيب • SONG",
                             active = activeTab == StudioTab.PLAYLIST,
@@ -424,6 +447,11 @@ fun BlossomStudioApp(
                         }
                     }
 
+                    val baseDensity = LocalDensity.current
+                    val scaledDensity = remember(baseDensity, desktopZoom) {
+                        Density(baseDensity.density * desktopZoom, baseDensity.fontScale)
+                    }
+                    CompositionLocalProvider(LocalDensity provides scaledDensity) {
                     Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
                         when (activeTab) {
                             StudioTab.CHANNEL_RACK -> {
@@ -442,6 +470,7 @@ fun BlossomStudioApp(
                                             viewModel.selectTab(StudioTab.PIANO_ROLL)
                                         },
                                         onOpenBrowser = { viewModel.selectTab(StudioTab.BROWSER) },
+                                        onOpenFpcPads = { viewModel.selectTab(StudioTab.MPC_PADS) },
                                         onSetStepCount = viewModel::setStepCount,
                                         onSetSwing = viewModel::setSwing,
                                         onUpdateSynthParams = viewModel::updateTrackSynthParams,
@@ -449,6 +478,26 @@ fun BlossomStudioApp(
                                         onClearTrackSteps = viewModel::clearTrackSteps,
                                         onDuplicateTrack = viewModel::duplicateTrack,
                                         onDeleteTrack = viewModel::deleteTrack
+                                    )
+                                }
+                            }
+                            StudioTab.MPC_PADS -> {
+                                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                    MpcPadsScreen(
+                                        project = project,
+                                        selectedBank = selectedMpcBank,
+                                        liveRecord = mpcLiveRecord,
+                                        quantize = mpcQuantize,
+                                        noteRepeatDiv = mpcNoteRepeatDiv,
+                                        padHitPulses = padHitPulses,
+                                        sampleImporting = sampleImporting,
+                                        onSelectBank = viewModel::selectMpcBank,
+                                        onToggleLiveRecord = viewModel::toggleMpcLiveRecord,
+                                        onToggleQuantize = viewModel::toggleMpcQuantize,
+                                        onSetNoteRepeat = viewModel::setMpcNoteRepeat,
+                                        onTriggerPad = viewModel::triggerMpcPad,
+                                        onUpdatePad = viewModel::updateMpcPad,
+                                        onImportSample = viewModel::importSampleToPad
                                     )
                                 }
                             }
@@ -508,6 +557,7 @@ fun BlossomStudioApp(
                                     onAddTrackWithPreset = viewModel::addTrackWithPreset,
                                     onApplyFxPreset = viewModel::applyFxPreset,
                                     onApplyLoop = viewModel::applyLoopTemplate,
+                                    onApplyGenreKit = viewModel::applyGenreKit,
                                     onPlayAudioClip = viewModel::playAudioClip,
                                     onRequestMicAndStart = requestStartRecording,
                                     onStopMic = viewModel::stopMicRecording
@@ -543,6 +593,7 @@ fun BlossomStudioApp(
                                 )
                             }
                         }
+                    }
                     }
                 }
             }

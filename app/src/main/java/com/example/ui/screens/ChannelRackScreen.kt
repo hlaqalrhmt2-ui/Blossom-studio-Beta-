@@ -68,6 +68,7 @@ fun ChannelRackScreen(
     onTrackMixChange: (String, Float?, Float?, Boolean?, Boolean?) -> Unit,
     onOpenPianoRoll: (String) -> Unit,
     onOpenBrowser: () -> Unit,
+    onOpenFpcPads: () -> Unit = {},
     onSetStepCount: (Int) -> Unit,
     onSetSwing: (Float) -> Unit,
     onUpdateSynthParams: (String, SynthParams) -> Unit,
@@ -232,7 +233,61 @@ fun ChannelRackScreen(
                 }
             }
 
-            // Track Rows
+            // Track Rows or Clean Blank Empty State
+            if (project.tracks.isEmpty()) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.fillMaxSize().padding(24.dp)
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(palette.panel)
+                            .border(1.dp, palette.border, RoundedCornerShape(12.dp))
+                            .padding(horizontal = 24.dp, vertical = 22.dp)
+                    ) {
+                        Text(
+                            text = "مشروع فارغ جاهز — C Major • ${project.bpm} BPM",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = palette.textPrimary
+                        )
+                        Text(
+                            text = "ابدأ بإضافة آلة من 1,000 بلقن، أو افتح لوحة FPC/MPC للقرع الحي، أو اختر نوعاً موسيقياً عالمياً.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.textSecondary
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.horizontalScroll(rememberScrollState())
+                        ) {
+                            FilledTonalButton(
+                                onClick = onOpenBrowser,
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = palette.accentDim,
+                                    contentColor = palette.accentBright
+                                ),
+                                modifier = Modifier.testTag("empty_open_browser")
+                            ) {
+                                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("الآلات والأنواع العالمية")
+                            }
+                            FilledTonalButton(
+                                onClick = onOpenFpcPads,
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = palette.ledCyan.copy(alpha = 0.18f),
+                                    contentColor = palette.ledCyan
+                                ),
+                                modifier = Modifier.testTag("empty_open_fpc")
+                            ) {
+                                Text("فتح FPC / MPC Pads")
+                            }
+                        }
+                    }
+                }
+            } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize().padding(horizontal = 4.dp, vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -380,6 +435,7 @@ fun ChannelRackScreen(
                         }
                     }
                 }
+            }
             }
         }
 

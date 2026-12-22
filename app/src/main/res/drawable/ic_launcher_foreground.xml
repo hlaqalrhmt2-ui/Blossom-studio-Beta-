@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/blossom_prism_b_logo_1797967054345"
+        android:drawable="@drawable/img_blossom_b_logo_1797968832090"
         android:gravity="center" />
 </layer-list>

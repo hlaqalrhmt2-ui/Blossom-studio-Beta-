@@ -3,6 +3,7 @@ package com.example.viewmodel
 import android.app.Application
 import android.content.Intent
 import android.media.MediaPlayer
+import android.net.Uri
 import android.view.KeyEvent
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -11,6 +12,8 @@ import com.example.audio.ExportFormat
 import com.example.audio.ExportResult
 import com.example.audio.LiveAudioRecorder
 import com.example.audio.ProjectExporter
+import com.example.audio.SampleImportResult
+import com.example.audio.SampleImporter
 import com.example.data.DEFAULT_SHORTCUTS
 import com.example.data.DeadlineNotifier
 import com.example.data.LocalPreferences
@@ -22,8 +25,10 @@ import com.example.model.BackupSnapshot
 import com.example.model.DefaultProjectFactory
 import com.example.model.FxPresetCatalog
 import com.example.model.FxType
+import com.example.model.GenreKitPreset
 import com.example.model.InstrumentCatalog
 import com.example.model.LoopTemplate
+import com.example.model.MpcPad
 import com.example.model.PianoNote
 import com.example.model.PlaylistClip
 import com.example.model.ProjectTask
@@ -116,12 +121,33 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val _sessionSeconds = MutableStateFlow(0L)
     val sessionSeconds: StateFlow<Long> = _sessionSeconds.asStateFlow()
 
+    private val _selectedMpcBank = MutableStateFlow(0)
+    val selectedMpcBank: StateFlow<Int> = _selectedMpcBank.asStateFlow()
+
+    private val _mpcLiveRecord = MutableStateFlow(false)
+    val mpcLiveRecord: StateFlow<Boolean> = _mpcLiveRecord.asStateFlow()
+
+    private val _mpcQuantize = MutableStateFlow(true)
+    val mpcQuantize: StateFlow<Boolean> = _mpcQuantize.asStateFlow()
+
+    private val _mpcNoteRepeatDiv = MutableStateFlow(0) // 0=Off, 4=1/4, 8=1/8, 16=1/16, 32=1/32
+    val mpcNoteRepeatDiv: StateFlow<Int> = _mpcNoteRepeatDiv.asStateFlow()
+
+    private val _desktopZoom = MutableStateFlow(1.0f)
+    val desktopZoom: StateFlow<Float> = _desktopZoom.asStateFlow()
+
+    private val _sampleImporting = MutableStateFlow(false)
+    val sampleImporting: StateFlow<Boolean> = _sampleImporting.asStateFlow()
+
     private var clipPlayer: MediaPlayer? = null
     private val undoStack = ArrayDeque<StudioProject>()
     private val redoStack = ArrayDeque<StudioProject>()
     private var tapTimestamps = mutableListOf<Long>()
 
     init {
+        // Query native hardware sample rate & low-latency frames-per-buffer BEFORE starting engine
+        audioEngine.configureNativeAudio(application)
+
         viewModelScope.launch {
             val loaded = withContext(Dispatchers.IO) { store.loadAllProjects() }
             _projects.value = loaded
@@ -130,6 +156,15 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             _selectedTrackId.value = initial.tracks.firstOrNull { !it.effectiveParams().isPercussive }?.id
                 ?: initial.tracks.firstOrNull()?.id.orEmpty()
             audioEngine.updateProject(initial)
+            // Preload any imported WAV/MP3 pad or track samples on background I/O thread
+            withContext(Dispatchers.IO) {
+                val paths = (initial.mpcPads.mapNotNull { it.samplePath } + initial.tracks.mapNotNull { it.samplePath }).distinct()
+                paths.forEach { path ->
+                    SampleImporter.loadCachedFile(path, audioEngine.sampleRateHz)?.let { pcm ->
+                        audioEngine.registerSample(path, pcm)
+                    }
+                }
+            }
             _backups.value = withContext(Dispatchers.IO) { store.listBackups() }
         }
 
@@ -332,11 +367,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun deleteTrack(trackId: String) {
-        val proj = _activeProject.value
-        if (proj.tracks.size <= 1) {
-            postToast("يجب الإبقاء على قناة واحدة على الأقل")
-            return
-        }
         updateProject { it.copy(tracks = it.tracks.filterNot { t -> t.id == trackId }) }
         if (_selectedTrackId.value == trackId) {
             _selectedTrackId.value = _activeProject.value.tracks.firstOrNull()?.id.orEmpty()
@@ -403,6 +433,170 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             proj.copy(bpm = loop.bpm, tracks = newTracks + melodic)
         }
         postToast("تم تحميل Loop: ${loop.titleAr} (${loop.bpm} BPM)")
+    }
+
+    fun applyGenreKit(kit: GenreKitPreset, replaceExisting: Boolean = false) {
+        updateProject { proj ->
+            val baseOffset = if (replaceExisting) 0 else proj.tracks.size
+            val kitTracks = kit.stepsByPreset.mapIndexed { idx, (presetId, stepsOn) ->
+                val preset = InstrumentCatalog.findById(presetId)
+                StudioTrack(
+                    id = "t_g_${kit.id}_${UUID.randomUUID().toString().take(5)}",
+                    name = preset.nameEn,
+                    presetId = presetId,
+                    colorIndex = (baseOffset + idx) % 12,
+                    mixerChannel = ((baseOffset + idx) % 16) + 1,
+                    volume = 0.84f,
+                    steps = List(32) { s ->
+                        StepCell(active = s in stepsOn || (s >= 16 && (s - 16) in stepsOn), velocity = if (s % 4 == 0) 0.94f else 0.80f)
+                    }
+                )
+            }
+            val updatedTracks = if (replaceExisting) kitTracks else proj.tracks + kitTracks
+            val updatedMixer = if (kit.recommendedFxId != null) {
+                val fx = FxPresetCatalog.findById(kit.recommendedFxId)
+                proj.mixerChannels.map { ch ->
+                    if (ch.index == 0) ch.copy(eqLow = fx.eqLow, eqMid = fx.eqMid, eqHigh = fx.eqHigh, fxSlots = fx.slots) else ch
+                }
+            } else proj.mixerChannels
+            proj.copy(
+                genre = "${kit.mainGenre.titleEn} / ${kit.subGenre}",
+                bpm = kit.bpm,
+                swing = kit.swing,
+                scaleRoot = kit.scaleRoot,
+                scaleType = kit.scaleType,
+                tracks = updatedTracks,
+                mixerChannels = updatedMixer
+            )
+        }
+        _selectedTrackId.value = _activeProject.value.tracks.lastOrNull()?.id.orEmpty()
+        postToast("تم تحميل ${kit.titleAr} (${kit.bpm} BPM) في Channel Rack")
+    }
+
+    fun selectMpcBank(bank: Int) {
+        _selectedMpcBank.value = bank.coerceIn(0, 3)
+    }
+
+    fun toggleMpcLiveRecord() {
+        _mpcLiveRecord.value = !_mpcLiveRecord.value
+    }
+
+    fun toggleMpcQuantize() {
+        _mpcQuantize.value = !_mpcQuantize.value
+    }
+
+    fun setMpcNoteRepeat(division: Int) {
+        _mpcNoteRepeatDiv.value = division
+    }
+
+    fun setDesktopZoom(scale: Float) {
+        _desktopZoom.value = scale.coerceIn(0.70f, 1.35f)
+    }
+
+    fun triggerMpcPad(pad: MpcPad, velocity: Float = 0.92f) {
+        val vel = velocity.coerceIn(0.15f, 1f)
+        val cached = pad.samplePath?.let { audioEngine.getCachedSample(it) }
+        val proj = _activeProject.value
+        val ch = proj.mixerChannels.getOrNull(pad.mixerChannel)
+        val anyChSolo = proj.mixerChannels.drop(1).any { it.solo }
+        val audible = if (ch == null) true else if (anyChSolo) ch.solo else !ch.muted
+
+        if (audible) {
+            if (cached != null) {
+                audioEngine.triggerPadSample(
+                    pcm = cached,
+                    pitchSemitones = pad.pitchSemitones,
+                    velocity = vel,
+                    mixerChannel = pad.mixerChannel,
+                    gain = pad.gain,
+                    pan = pad.pan,
+                    chokeGroup = pad.chokeGroup,
+                    padIndex = pad.index
+                )
+            } else {
+                val baseParams = InstrumentCatalog.findById(pad.presetId).params
+                audioEngine.auditionPreset(
+                    params = baseParams,
+                    midiNote = (pad.midiNote + pad.pitchSemitones.toInt()).coerceIn(24, 96),
+                    velocity = vel,
+                    mixerChannel = pad.mixerChannel,
+                    chokeGroup = pad.chokeGroup,
+                    padIndex = pad.index
+                )
+            }
+        }
+
+        // Live-record into active Pattern / Channel Rack (auto-creates synced track if missing!)
+        if (_mpcLiveRecord.value && audioEngine.isPlaying.value) {
+            val step = audioEngine.currentStep.value.coerceIn(0, proj.stepCount - 1)
+            val quantizedStep = if (_mpcQuantize.value) step else step
+            updateProject(recordUndo = true) { p ->
+                val existing = p.tracks.firstOrNull {
+                    (pad.samplePath != null && it.samplePath == pad.samplePath) ||
+                        (pad.samplePath == null && it.presetId == pad.presetId && it.name == pad.name)
+                }
+                if (existing != null) {
+                    p.copy(
+                        tracks = p.tracks.map { tr ->
+                            if (tr.id != existing.id) tr
+                            else tr.copy(
+                                steps = tr.steps.mapIndexed { idx, cell ->
+                                    if (idx == quantizedStep) cell.copy(active = true, velocity = vel) else cell
+                                }
+                            )
+                        }
+                    )
+                } else {
+                    val newSteps = List(32) { idx ->
+                        StepCell(active = idx == quantizedStep, velocity = vel)
+                    }
+                    val newTrack = StudioTrack(
+                        id = "mpc_${pad.bank}_${pad.index}_${UUID.randomUUID().toString().take(4)}",
+                        name = pad.name,
+                        presetId = pad.presetId,
+                        colorIndex = pad.colorIndex,
+                        mixerChannel = pad.mixerChannel,
+                        volume = pad.gain.coerceIn(0f, 1.25f),
+                        pan = pad.pan,
+                        steps = newSteps,
+                        samplePath = pad.samplePath
+                    )
+                    p.copy(tracks = p.tracks + newTrack)
+                }
+            }
+        }
+    }
+
+    fun updateMpcPad(updated: MpcPad) {
+        updateProject { proj ->
+            proj.copy(
+                mpcPads = proj.mpcPads.map { if (it.bank == updated.bank && it.index == updated.index) updated else it }
+            )
+        }
+    }
+
+    fun importSampleToPad(bank: Int, padIndex: Int, uri: Uri) {
+        _sampleImporting.value = true
+        viewModelScope.launch {
+            when (val res = SampleImporter.importFromUri(getApplication(), uri, audioEngine.sampleRateHz)) {
+                is SampleImportResult.Success -> {
+                    val s = res.sample
+                    audioEngine.registerSample(s.filePath, s.pcm)
+                    updateProject { proj ->
+                        proj.copy(
+                            mpcPads = proj.mpcPads.map { p ->
+                                if (p.bank == bank && p.index == padIndex) {
+                                    p.copy(name = s.name, samplePath = s.filePath, sampleName = s.name)
+                                } else p
+                            }
+                        )
+                    }
+                    postToast("تم استيراد الصوت: ${s.name} على Pad ${padIndex + 1}")
+                }
+                is SampleImportResult.Error -> postToast(res.messageAr)
+            }
+            _sampleImporting.value = false
+        }
     }
 
     fun togglePianoNote(trackId: String, midiNote: Int, startStep: Int, lengthSteps: Int = 2) {
