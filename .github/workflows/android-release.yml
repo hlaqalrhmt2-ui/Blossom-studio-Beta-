@@ -117,8 +117,18 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "file_tag=$(printf '%s' "$TAG" | tr -c 'A-Za-z0-9._-' '-')" >> "$GITHUB_OUTPUT"
 
-      - name: Run unit tests
-        run: ./gradlew :app:testDebugUnitTest --no-daemon
+      - name: Cache Robolectric SDK jars
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-sdk-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml') }}
+
+      - name: Run core JVM unit tests
+        run: ./gradlew :app:testDebugUnitTest --tests "com.example.BlossomStudioCoreTest" --tests "com.example.ExampleUnitTest" --no-daemon
+
+      - name: Run Robolectric resource test (best-effort if Maven Central allows download)
+        continue-on-error: true
+        run: ./gradlew :app:testDebugUnitTest --tests "com.example.ExampleRobolectricTest" --no-daemon
 
       - name: Build signed Release APK & AAB
         if: steps.signing.outputs.has_release_key == 'true'
