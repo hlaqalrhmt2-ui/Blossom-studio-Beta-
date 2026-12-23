@@ -117,13 +117,20 @@ class MainActivity : ComponentActivity() {
 
             BlossomStudioTheme(variant = themeVariant) {
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-                    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
-                    DisposableEffect(Unit) {
-                        val listener = FirebaseAuth.AuthStateListener { auth ->
-                            currentUser = auth.currentUser
+                    val isFirebaseReady = remember { com.example.firebase.isFirebaseInitialized(this@MainActivity) }
+                    var currentUser by remember {
+                        mutableStateOf(if (isFirebaseReady) runCatching { Firebase.auth.currentUser }.getOrNull() else null)
+                    }
+                    DisposableEffect(isFirebaseReady) {
+                        if (!isFirebaseReady) {
+                            onDispose { }
+                        } else {
+                            val listener = FirebaseAuth.AuthStateListener { auth ->
+                                currentUser = auth.currentUser
+                            }
+                            Firebase.auth.addAuthStateListener(listener)
+                            onDispose { Firebase.auth.removeAuthStateListener(listener) }
                         }
-                        Firebase.auth.addAuthStateListener(listener)
-                        onDispose { Firebase.auth.removeAuthStateListener(listener) }
                     }
 
                     val user = currentUser
@@ -131,7 +138,7 @@ class MainActivity : ComponentActivity() {
                         AuthScreen(
                             onAuthSuccess = {
                                 studioViewModel.setGuestMode(false)
-                                currentUser = Firebase.auth.currentUser
+                                currentUser = if (isFirebaseReady) runCatching { Firebase.auth.currentUser }.getOrNull() else null
                             },
                             onSkipSignIn = {
                                 studioViewModel.setGuestMode(true)
