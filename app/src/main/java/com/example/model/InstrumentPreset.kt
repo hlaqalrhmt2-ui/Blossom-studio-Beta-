@@ -64,7 +64,8 @@ data class SynthParams(
     val drive: Float = 0.0f,
     val bitcrush: Float = 0.0f,
     val baseMidiNote: Int = 60,
-    val isPercussive: Boolean = false
+    val isPercussive: Boolean = false,
+    val synthModel: SynthModel = SynthModel.AUTO
 )
 
 @Immutable
@@ -178,6 +179,7 @@ object InstrumentCatalog {
             3 -> "X"
             else -> "SIG"
         }
+        val resolvedModel = SynthModelResolver.resolve("${prefix}_${i + 1}", category, en)
         InstrumentPreset(
             id = "${prefix}_${i + 1}",
             nameEn = en,
@@ -185,7 +187,7 @@ object InstrumentCatalog {
             category = category,
             engineTag = "$engineName $edition",
             tags = listOf(prefix, category.titleEn.lowercase(), engineName.lowercase(), edition.lowercase()) + extraTags,
-            params = paramsBuilder(i).let { p -> sanitizeParams(p) }
+            params = paramsBuilder(i).let { p -> sanitizeParams(p).copy(synthModel = resolvedModel) }
         )
     }
 

@@ -225,6 +225,12 @@ fun BlossomStudioApp(
     val mpcNoteRepeatDiv by viewModel.mpcNoteRepeatDiv.collectAsStateWithLifecycle()
     val sampleImporting by viewModel.sampleImporting.collectAsStateWithLifecycle()
     val desktopZoom by viewModel.desktopZoom.collectAsStateWithLifecycle()
+    val activeSoundFontName by viewModel.activeSoundFontName.collectAsStateWithLifecycle()
+    val sf2Importing by viewModel.sf2Importing.collectAsStateWithLifecycle()
+    val activePackFile by viewModel.soundPackManager.activePackFile.collectAsStateWithLifecycle()
+    val installedPacks by viewModel.soundPackManager.installedPacks.collectAsStateWithLifecycle()
+    val packDownloadState by viewModel.soundPackManager.downloadState.collectAsStateWithLifecycle()
+    val usedStorageMb by viewModel.soundPackManager.usedStorageMb.collectAsStateWithLifecycle()
     val isRecording by viewModel.recorder.isRecording.collectAsStateWithLifecycle()
     val micLevel by viewModel.recorder.inputLevel.collectAsStateWithLifecycle()
     val recordingElapsedMs by viewModel.recorder.elapsedMs.collectAsStateWithLifecycle()
@@ -560,14 +566,28 @@ fun BlossomStudioApp(
                                     recordingElapsedMs = recordingElapsedMs,
                                     audioClips = project.audioClips,
                                     onAuditionPreset = { viewModel.audioEngine.auditionPreset(it) },
+                                    onAuditionPresetId = viewModel::auditionInstrumentPreset,
                                     onLoadPresetToTrack = viewModel::assignPresetToSelectedTrack,
                                     onAddTrackWithPreset = viewModel::addTrackWithPreset,
                                     onApplyFxPreset = viewModel::applyFxPreset,
+                                    onPreviewFxPreset = viewModel::auditionFxPreset,
                                     onApplyLoop = viewModel::applyLoopTemplate,
                                     onApplyGenreKit = viewModel::applyGenreKit,
                                     onPlayAudioClip = viewModel::playAudioClip,
                                     onRequestMicAndStart = requestStartRecording,
-                                    onStopMic = viewModel::stopMicRecording
+                                    onStopMic = viewModel::stopMicRecording,
+                                    activeSoundFontName = activeSoundFontName,
+                                    activePackFile = activePackFile,
+                                    installedPacks = installedPacks,
+                                    downloadState = packDownloadState,
+                                    usedStorageMb = usedStorageMb,
+                                    sf2Importing = sf2Importing,
+                                    onDownloadSoundPack = viewModel::downloadSoundPack,
+                                    onCancelSoundPackDownload = viewModel::cancelSoundPackDownload,
+                                    onActivateSoundPack = viewModel::activateSoundFontFile,
+                                    onDeactivateSoundFont = viewModel::deactivateSoundFont,
+                                    onDeleteSoundPack = viewModel::deleteSoundPack,
+                                    onImportLocalSf2 = viewModel::importSf2FromUri
                                 )
                             }
                             StudioTab.PROJECTS -> {

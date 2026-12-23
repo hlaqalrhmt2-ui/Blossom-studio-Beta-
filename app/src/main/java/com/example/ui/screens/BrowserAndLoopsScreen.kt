@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.net.Uri
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -57,6 +58,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.audio.InstalledSoundPack
+import com.example.audio.PackDownloadState
+import com.example.audio.SoundPackDescriptor
 import com.example.model.AudioRecordingClip
 import com.example.model.FxCategory
 import com.example.model.FxPresetCatalog
@@ -82,18 +86,32 @@ fun BrowserAndLoopsScreen(
     recordingElapsedMs: Long,
     audioClips: List<AudioRecordingClip>,
     onAuditionPreset: (SynthParams) -> Unit,
+    onAuditionPresetId: (String) -> Unit = { onAuditionPreset(InstrumentCatalog.findById(it).params) },
     onLoadPresetToTrack: (String) -> Unit,
     onAddTrackWithPreset: (String) -> Unit,
     onApplyFxPreset: (Int, String) -> Unit,
+    onPreviewFxPreset: (String) -> Unit = {},
     onApplyLoop: (LoopTemplate) -> Unit,
     onApplyGenreKit: (GenreKitPreset, Boolean) -> Unit = { _, _ -> },
     onPlayAudioClip: (AudioRecordingClip) -> Unit,
     onRequestMicAndStart: () -> Unit,
     onStopMic: () -> Unit,
+    activeSoundFontName: String? = null,
+    activePackFile: String? = null,
+    installedPacks: List<InstalledSoundPack> = emptyList(),
+    downloadState: PackDownloadState = PackDownloadState.Idle,
+    usedStorageMb: Float = 0f,
+    sf2Importing: Boolean = false,
+    onDownloadSoundPack: (SoundPackDescriptor) -> Unit = {},
+    onCancelSoundPackDownload: () -> Unit = {},
+    onActivateSoundPack: (String) -> Unit = {},
+    onDeactivateSoundFont: () -> Unit = {},
+    onDeleteSoundPack: (String) -> Unit = {},
+    onImportLocalSf2: (Uri) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val palette = LocalStudioPalette.current
-    var subTab by remember { mutableIntStateOf(0) } // 0 = Global Genres, 1 = 1000 Plugins, 2 = 600 FX, 3 = Loops, 4 = Mic Recorder
+    var subTab by remember { mutableIntStateOf(0) } // 0 = Global Genres, 1 = 1000 Plugins, 2 = 600 FX, 3 = Loops, 4 = Mic Recorder, 5 = SF2 Library
     var pluginQuery by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf<InstrumentCategory?>(null) }
 
@@ -167,6 +185,13 @@ fun BrowserAndLoopsScreen(
                 activeColor = palette.ledRed,
                 onClick = { subTab = 4 },
                 modifier = Modifier.testTag("subtab_recorder")
+            )
+            HardwarePillToggle(
+                label = if (activeSoundFontName != null) "مكتبة SF2 ●" else "تحميل SF2",
+                active = subTab == 5,
+                activeColor = palette.ledGreen,
+                onClick = { subTab = 5 },
+                modifier = Modifier.testTag("subtab_sf2_library")
             )
         }
 
@@ -377,7 +402,7 @@ fun BrowserAndLoopsScreen(
                                 .clip(RoundedCornerShape(6.dp))
                                 .background(palette.panel)
                                 .border(0.75.dp, palette.border, RoundedCornerShape(6.dp))
-                                .clickable { onAuditionPreset(preset.params) }
+                                .clickable { onAuditionPresetId(preset.id) }
                                 .padding(horizontal = 10.dp, vertical = 8.dp)
                         ) {
                             Box(
@@ -403,7 +428,7 @@ fun BrowserAndLoopsScreen(
                                     maxLines = 1
                                 )
                             }
-                            IconButton(onClick = { onAuditionPreset(preset.params) }) {
+                            IconButton(onClick = { onAuditionPresetId(preset.id) }) {
                                 Icon(Icons.Filled.PlayArrow, contentDescription = "Preview sound", tint = catColor)
                             }
                             IconButton(onClick = { onLoadPresetToTrack(preset.id) }) {
@@ -508,13 +533,24 @@ fun BrowserAndLoopsScreen(
                                     )
                                 }
                             }
-                            Button(
-                                onClick = { onApplyFxPreset(selectedMixerChannel, fx.id) },
-                                colors = ButtonDefaults.buttonColors(containerColor = catColor.copy(alpha = 0.22f), contentColor = catColor)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
-                                Icon(Icons.Filled.AutoFixHigh, contentDescription = null, modifier = Modifier.size(15.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("تطبيق", style = MaterialTheme.typography.labelMedium)
+                                IconButton(
+                                    onClick = { onPreviewFxPreset(fx.id) },
+                                    modifier = Modifier.testTag("preview_fx_${fx.id}")
+                                ) {
+                                    Icon(Icons.Filled.PlayArrow, contentDescription = "معاينة المؤثر", tint = catColor)
+                                }
+                                Button(
+                                    onClick = { onApplyFxPreset(selectedMixerChannel, fx.id) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = catColor.copy(alpha = 0.22f), contentColor = catColor)
+                                ) {
+                                    Icon(Icons.Filled.AutoFixHigh, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("تطبيق", style = MaterialTheme.typography.labelMedium)
+                                }
                             }
                         }
                     }
@@ -701,6 +737,23 @@ fun BrowserAndLoopsScreen(
                         }
                     }
                 }
+            }
+
+            5 -> {
+                SoundFontLibraryPanel(
+                    activeSoundFontName = activeSoundFontName,
+                    activePackFile = activePackFile,
+                    installedPacks = installedPacks,
+                    downloadState = downloadState,
+                    usedStorageMb = usedStorageMb,
+                    sf2Importing = sf2Importing,
+                    onDownloadPack = onDownloadSoundPack,
+                    onCancelDownload = onCancelSoundPackDownload,
+                    onActivatePack = onActivateSoundPack,
+                    onDeactivateSoundFont = onDeactivateSoundFont,
+                    onDeletePack = onDeleteSoundPack,
+                    onImportLocalSf2 = onImportLocalSf2
+                )
             }
         }
     }

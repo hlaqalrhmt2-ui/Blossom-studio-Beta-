@@ -14,6 +14,9 @@ import com.example.audio.LiveAudioRecorder
 import com.example.audio.ProjectExporter
 import com.example.audio.SampleImportResult
 import com.example.audio.SampleImporter
+import com.example.audio.Sf2SoundFont
+import com.example.audio.SoundPackDescriptor
+import com.example.audio.SoundPackManager
 import com.example.data.DEFAULT_SHORTCUTS
 import com.example.data.DeadlineNotifier
 import com.example.data.LocalPreferences
@@ -65,7 +68,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val store = ProjectStore(application)
     val audioEngine = AudioEngine()
     val recorder = LiveAudioRecorder(application)
+    val soundPackManager = SoundPackManager(application)
     private val exporter = ProjectExporter(application, audioEngine)
+
+    private val _activeSoundFontName = MutableStateFlow<String?>(null)
+    val activeSoundFontName: StateFlow<String?> = _activeSoundFontName.asStateFlow()
+
+    private val _sf2Importing = MutableStateFlow(false)
+    val sf2Importing: StateFlow<Boolean> = _sf2Importing.asStateFlow()
 
     val themeVariant: StateFlow<StudioThemeVariant> = prefs.themeVariant
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), StudioThemeVariant.OBSIDIAN_PRISM)
@@ -156,12 +166,19 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             _selectedTrackId.value = initial.tracks.firstOrNull { !it.effectiveParams().isPercussive }?.id
                 ?: initial.tracks.firstOrNull()?.id.orEmpty()
             audioEngine.updateProject(initial)
-            // Preload any imported WAV/MP3 pad or track samples on background I/O thread
+            // Preload any imported WAV/MP3 pad or track samples & active SF2 bank on background I/O thread
             withContext(Dispatchers.IO) {
                 val paths = (initial.mpcPads.mapNotNull { it.samplePath } + initial.tracks.mapNotNull { it.samplePath }).distinct()
                 paths.forEach { path ->
                     SampleImporter.loadCachedFile(path, audioEngine.sampleRateHz)?.let { pcm ->
                         audioEngine.registerSample(path, pcm)
+                    }
+                }
+                soundPackManager.getActiveFile()?.let { sf2File ->
+                    Sf2SoundFont.open(sf2File).getOrNull()?.let { sf2 ->
+                        audioEngine.setActiveSoundFont(sf2)
+                        _activeSoundFontName.value = sf2.name
+                        prewarmProjectSf2(initial)
                     }
                 }
             }
@@ -211,7 +228,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         if (audioEngine.isPlaying.value) {
             audioEngine.pause()
         } else {
-            audioEngine.updateProject(_activeProject.value)
+            val proj = _activeProject.value
+            audioEngine.updateProject(proj)
+            if (_activeSoundFontName.value != null) {
+                viewModelScope.launch(Dispatchers.IO) { prewarmProjectSf2(proj) }
+            }
             audioEngine.start()
         }
     }
@@ -320,6 +341,92 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun auditionInstrumentPreset(presetId: String) {
+        audioEngine.auditionPresetById(presetId)
+    }
+
+    fun auditionFxPreset(fxPresetId: String) {
+        audioEngine.auditionFxPreset(fxPresetId)
+        val fx = FxPresetCatalog.findById(fxPresetId)
+        postToast("معاينة FX: ${fx.nameAr}")
+    }
+
+    fun downloadSoundPack(pack: SoundPackDescriptor) {
+        viewModelScope.launch {
+            val res = soundPackManager.downloadPack(pack)
+            res.onSuccess { file ->
+                activateSoundFontFile(file.name, announce = true)
+            }.onFailure { e ->
+                postToast(e.localizedMessage ?: "تعذر تحميل مكتبة الأصوات.")
+            }
+        }
+    }
+
+    fun cancelSoundPackDownload() {
+        soundPackManager.cancelDownload()
+        postToast("تم إلغاء تحميل المكتبة")
+    }
+
+    fun activateSoundFontFile(fileName: String, announce: Boolean = true) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val pack = soundPackManager.installedPacks.value.firstOrNull { it.fileName == fileName }
+                ?: run {
+                    postToast("الملف غير موجود.")
+                    return@launch
+                }
+            Sf2SoundFont.open(java.io.File(pack.filePath)).onSuccess { sf2 ->
+                audioEngine.setActiveSoundFont(sf2)
+                soundPackManager.markActiveFile(fileName)
+                _activeSoundFontName.value = sf2.name
+                prewarmProjectSf2(_activeProject.value)
+                if (announce) {
+                    postToast("تم تفعيل مكتبة SF2: ${sf2.name} (${sf2.presetCount} آلة)")
+                }
+            }.onFailure { e ->
+                postToast("تعذر فتح ملف SF2: ${e.localizedMessage ?: "تنسيق غير مدعوم"}")
+            }
+        }
+    }
+
+    fun deactivateSoundFont() {
+        audioEngine.setActiveSoundFont(null)
+        soundPackManager.markActiveFile(null)
+        _activeSoundFontName.value = null
+        postToast("تم الرجوع إلى محرك التوليف الداخلي (18 محركاً)")
+    }
+
+    fun deleteSoundPack(fileName: String) {
+        val wasActive = soundPackManager.activePackFile.value == fileName
+        if (soundPackManager.deletePack(fileName)) {
+            if (wasActive) {
+                audioEngine.setActiveSoundFont(null)
+                _activeSoundFontName.value = null
+            }
+            postToast("تم حذف المكتبة لتحرير المساحة")
+        }
+    }
+
+    fun importSf2FromUri(uri: Uri) {
+        _sf2Importing.value = true
+        viewModelScope.launch {
+            soundPackManager.importLocalSf2(uri).onSuccess { pack ->
+                activateSoundFontFile(pack.fileName, announce = true)
+            }.onFailure { e ->
+                postToast(e.localizedMessage ?: "تعذر استيراد ملف .sf2")
+            }
+            _sf2Importing.value = false
+        }
+    }
+
+    private fun prewarmProjectSf2(project: StudioProject) {
+        if (_activeSoundFontName.value == null && audioEngine.getActiveSoundFontName() == null) return
+        project.tracks.forEach { track ->
+            val baseNote = track.effectiveParams().baseMidiNote
+            val notes = (track.notes.map { it.midiNote } + baseNote).distinct()
+            audioEngine.prewarmPresetZones(track.presetId, notes)
+        }
+    }
+
     fun assignPresetToSelectedTrack(presetId: String) {
         val preset = InstrumentCatalog.findById(presetId)
         val tid = _selectedTrackId.value
@@ -330,7 +437,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 }
             )
         }
-        audioEngine.auditionPreset(preset.params, preset.params.baseMidiNote, 0.85f)
+        viewModelScope.launch(Dispatchers.IO) {
+            audioEngine.prewarmPresetZones(presetId, listOf(preset.params.baseMidiNote))
+        }
+        audioEngine.auditionPresetById(presetId)
         postToast("تم تحميل: ${preset.nameEn}")
     }
 
@@ -348,7 +458,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         )
         updateProject { it.copy(tracks = it.tracks + newTrack) }
         _selectedTrackId.value = newTrack.id
-        audioEngine.auditionPreset(preset.params, preset.params.baseMidiNote, 0.85f, nextCh)
+        viewModelScope.launch(Dispatchers.IO) {
+            audioEngine.prewarmPresetZones(presetId, listOf(preset.params.baseMidiNote))
+        }
+        audioEngine.auditionPresetById(presetId, mixerChannel = nextCh)
         postToast("تمت إضافة قناة: ${preset.nameEn}")
     }
 

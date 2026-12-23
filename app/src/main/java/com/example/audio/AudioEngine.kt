@@ -8,9 +8,13 @@ import android.media.AudioTrack
 import android.os.Build
 import android.util.Log
 import com.example.model.FilterMode
+import com.example.model.FxPresetCatalog
+import com.example.model.GmTarget
 import com.example.model.InstrumentCatalog
 import com.example.model.MixerChannel
+import com.example.model.SoundFontProgramMapper
 import com.example.model.StudioProject
+import com.example.model.SynthModel
 import com.example.model.SynthParams
 import com.example.model.WaveformType
 import kotlinx.coroutines.CoroutineScope
@@ -65,6 +69,9 @@ private class AudioCommandRing(capacityPow2: Int = 256) {
         @Volatile var chokeGroup: Int = 0
         @Volatile var padIndex: Int = -1
         @Volatile var pitchSemis: Float = 0f
+        @Volatile var loopStart: Int = -1
+        @Volatile var loopEnd: Int = -1
+        @Volatile var releaseSec: Float = 0.12f
     }
 
     private val slots = Array(capacityPow2) { Slot() }
@@ -107,7 +114,11 @@ private class AudioCommandRing(capacityPow2: Int = 256) {
         gain: Float,
         pan: Float,
         chokeGroup: Int = 0,
-        padIndex: Int = -1
+        padIndex: Int = -1,
+        loopStart: Int = -1,
+        loopEnd: Int = -1,
+        holdSamples: Int = Int.MAX_VALUE / 2,
+        releaseSec: Float = 0.12f
     ): Boolean {
         val w = writeIdx.get()
         val r = readIdx.get()
@@ -123,6 +134,10 @@ private class AudioCommandRing(capacityPow2: Int = 256) {
         s.pan = pan
         s.chokeGroup = chokeGroup
         s.padIndex = padIndex
+        s.loopStart = loopStart
+        s.loopEnd = loopEnd
+        s.holdSamples = holdSamples
+        s.releaseSec = releaseSec
         writeIdx.lazySet(w + 1)
         return true
     }
@@ -189,6 +204,19 @@ class AudioEngine {
 
     // Cached decoded PCM one-shots keyed by sample file path
     private val sampleCache = ConcurrentHashMap<String, FloatArray>()
+
+    // Optional active multi-sampled SoundFont 2 (`.sf2`) bank
+    @Volatile
+    private var activeSoundFont: Sf2SoundFont? = null
+    private val gmTargetCache: Map<String, GmTarget> by lazy {
+        InstrumentCatalog.allPresets.associate { it.id to SoundFontProgramMapper.mapPreset(it) }
+    }
+
+    // Temporary FX preview override routed strictly on channel 16 (never alters user mix!)
+    @Volatile
+    private var fxPreviewChannel: MixerChannel? = null
+    private val fxPreviewFramesLeft = AtomicInteger(0)
+    private var fxPreviewJob: Job? = null
 
     // Throttled UI state flows
     private val _isPlaying = MutableStateFlow(false)
@@ -260,6 +288,41 @@ class AudioEngine {
     }
 
     fun getCachedSample(filePath: String): FloatArray? = sampleCache[filePath]
+
+    fun setActiveSoundFont(sf2: Sf2SoundFont?) {
+        val previous = activeSoundFont
+        activeSoundFont = sf2
+        if (previous != null && previous !== sf2) {
+            runCatching { previous.close() }
+        }
+    }
+
+    fun getActiveSoundFontName(): String? = activeSoundFont?.name
+
+    /**
+     * Pre-warms SoundFont 2 PCM slices off the real-time render thread so playback stays 100%
+     * lock-free and zero-I/O.
+     */
+    fun prewarmPresetZones(presetId: String, midiNotes: Collection<Int>) {
+        val sf2 = activeSoundFont ?: return
+        val target = gmTargetCache[presetId] ?: return
+        val bank = if (target.isDrum) 128 else 0
+        if (target.isDrum) {
+            sf2.resolveAndCacheZone(bank, target.program, target.drumNote, 108, sampleRateHz)
+        } else {
+            midiNotes.distinct().forEach { note ->
+                sf2.resolveAndCacheZone(bank, target.program, note, 108, sampleRateHz)
+            }
+        }
+    }
+
+    private fun lookupSf2ZoneLockFree(presetId: String, midiNote: Int, velocity: Float): Sf2ResolvedZone? {
+        val sf2 = activeSoundFont ?: return null
+        val target = gmTargetCache[presetId] ?: return null
+        val bank = if (target.isDrum) 128 else 0
+        val note = if (target.isDrum) target.drumNote else midiNote
+        return sf2.lookupCachedZone(bank, target.program, note, (velocity * 127f).roundToInt())
+    }
 
     fun updateProject(project: StudioProject) {
         snapshotRef.set(project)
@@ -336,6 +399,123 @@ class AudioEngine {
         }
     }
 
+    /**
+     * Auditions a plugin by preset ID: uses the active `.sf2` multi-sample bank when loaded,
+     * otherwise uses the upgraded 18 real-time physical synthesis engines. Plays a rich triad
+     * chord on sustaining melodic instruments so their true timbre shines immediately.
+     */
+    fun auditionPresetById(
+        presetId: String,
+        midiNote: Int? = null,
+        velocity: Float = 0.86f,
+        mixerChannel: Int = 1,
+        playChordIfMelodic: Boolean = true
+    ) {
+        ensureLoopRunning()
+        val preset = InstrumentCatalog.findById(presetId)
+        val baseNote = midiNote ?: preset.params.baseMidiNote
+        val isChordModel = playChordIfMelodic && !preset.params.isPercussive && preset.params.synthModel in CHORD_PREVIEW_MODELS
+        val notes = if (isChordModel) listOf(baseNote, baseNote + 4, baseNote + 7) else listOf(baseNote)
+        val sf2 = activeSoundFont
+
+        if (sf2 != null) {
+            scope.launch(Dispatchers.IO) {
+                val target = gmTargetCache[presetId] ?: SoundFontProgramMapper.mapPreset(preset)
+                val bank = if (target.isDrum) 128 else 0
+                val hold = if (target.isDrum) (sampleRateHz * 0.45f).toInt() else (sampleRateHz * 0.65f).toInt()
+                var anyPlayed = false
+                notes.forEachIndexed { idx, n ->
+                    val resolvedNote = if (target.isDrum) target.drumNote else n
+                    val zone = sf2.resolveAndCacheZone(bank, target.program, resolvedNote, (velocity * 127f).roundToInt(), sampleRateHz)
+                    if (zone != null) {
+                        anyPlayed = true
+                        cmdRing.pushSample(
+                            pcm = zone.pcm,
+                            pitchSemis = zone.pitchSemitones,
+                            velocity = (velocity * if (notes.size > 1) 0.72f else 0.95f),
+                            mixerChannel = mixerChannel.coerceIn(1, 16),
+                            gain = 0.88f,
+                            pan = if (notes.size > 1) (idx - 1) * 0.25f else 0f,
+                            loopStart = zone.loopStart,
+                            loopEnd = zone.loopEnd,
+                            holdSamples = hold,
+                            releaseSec = zone.releaseSec
+                        )
+                    }
+                }
+                if (!anyPlayed) {
+                    val holdSynth = if (preset.params.isPercussive) (sampleRateHz * 0.26f).toInt() else (sampleRateHz * 0.55f).toInt()
+                    notes.forEachIndexed { idx, n ->
+                        cmdRing.pushSynth(
+                            params = preset.params,
+                            midiNote = n.toFloat(),
+                            velocity = velocity * if (notes.size > 1) 0.72f else 1f,
+                            mixerChannel = mixerChannel.coerceIn(1, 16),
+                            gain = 0.88f,
+                            pan = if (notes.size > 1) (idx - 1) * 0.24f else 0f,
+                            holdSamples = holdSynth
+                        )
+                    }
+                }
+            }
+            return
+        }
+
+        val holdSynth = if (preset.params.isPercussive) (sampleRateHz * 0.26f).toInt() else (sampleRateHz * 0.55f).toInt()
+        notes.forEachIndexed { idx, n ->
+            cmdRing.pushSynth(
+                params = preset.params,
+                midiNote = n.toFloat(),
+                velocity = velocity * if (notes.size > 1) 0.72f else 1f,
+                mixerChannel = mixerChannel.coerceIn(1, 16),
+                gain = 0.88f,
+                pan = if (notes.size > 1) (idx - 1) * 0.24f else 0f,
+                holdSamples = holdSynth
+            )
+        }
+    }
+
+    /**
+     * Plays a crisp 2-beat drum + piano chord preview routed through channel 16 loaded with
+     * the exact EQ and DSP FX slots of [fxPresetId], without mutating the user's mixer settings.
+     */
+    fun auditionFxPreset(fxPresetId: String) {
+        ensureLoopRunning()
+        val fxPreset = FxPresetCatalog.findById(fxPresetId)
+        fxPreviewChannel = MixerChannel(
+            index = 16,
+            label = "FX_PREV",
+            volume = 0.90f,
+            pan = 0f,
+            eqLow = fxPreset.eqLow,
+            eqMid = fxPreset.eqMid,
+            eqHigh = fxPreset.eqHigh,
+            fxSlots = fxPreset.slots
+        )
+        fxPreviewFramesLeft.set((sampleRateHz * 2.4f).toInt())
+        fxProcessors[16].reset()
+
+        fxPreviewJob?.cancel()
+        fxPreviewJob = scope.launch {
+            val kick = InstrumentCatalog.findById("drum_2").params
+            val snare = InstrumentCatalog.findById("drum_8").params
+            val piano = InstrumentCatalog.findById("key_1").params
+            val hold = (sampleRateHz * 0.45f).toInt()
+
+            cmdRing.pushSynth(kick, 36f, 0.92f, 16, 0.92f, 0f, (sampleRateHz * 0.22f).toInt())
+            listOf(60f, 64f, 67f).forEachIndexed { i, n ->
+                cmdRing.pushSynth(piano, n, 0.72f, 16, 0.78f, (i - 1) * 0.25f, hold)
+            }
+            kotlinx.coroutines.delay(340L)
+            cmdRing.pushSynth(snare, 38f, 0.88f, 16, 0.85f, 0f, (sampleRateHz * 0.20f).toInt())
+            kotlinx.coroutines.delay(340L)
+            cmdRing.pushSynth(kick, 36f, 0.90f, 16, 0.90f, 0f, (sampleRateHz * 0.22f).toInt())
+            listOf(62f, 65f, 69f).forEachIndexed { i, n ->
+                cmdRing.pushSynth(piano, n, 0.72f, 16, 0.78f, (i - 1) * 0.25f, hold)
+            }
+        }
+    }
+
     fun triggerPadSample(
         pcm: FloatArray,
         pitchSemitones: Float = 0f,
@@ -364,9 +544,14 @@ class AudioEngine {
 
     fun releaseEngine() {
         playingRef.set(false)
+        fxPreviewJob?.cancel()
+        fxPreviewJob = null
         renderJob?.cancel()
         renderJob = null
         cmdRing.pushStopAll()
+        val sf2 = activeSoundFont
+        activeSoundFont = null
+        if (sf2 != null) runCatching { sf2.close() }
     }
 
     private fun ensureLoopRunning() {
@@ -496,7 +681,11 @@ class AudioEngine {
                                         trackPan = cmd.pan,
                                         age = ++voiceAgeCounter,
                                         chokeGroup = cmd.chokeGroup,
-                                        padIndex = cmd.padIndex
+                                        padIndex = cmd.padIndex,
+                                        loopStart = cmd.loopStart,
+                                        loopEnd = cmd.loopEnd,
+                                        holdSamples = cmd.holdSamples,
+                                        releaseSec = cmd.releaseSec
                                     )
                                 }
                             }
@@ -583,8 +772,9 @@ class AudioEngine {
                         var sumR = 0f
                         var ch = 1
                         while (ch <= 16) {
-                            val mCh = channels?.getOrNull(ch)
-                            val audible = if (mCh == null) true else if (anySolo) mCh.solo else !mCh.muted
+                            val previewOverride = if (ch == 16 && fxPreviewFramesLeft.get() > 0) fxPreviewChannel else null
+                            val mCh = previewOverride ?: channels?.getOrNull(ch)
+                            val audible = if (previewOverride != null) true else if (mCh == null) true else if (anySolo) mCh.solo else !mCh.muted
                             if (audible) {
                                 val proc = fxProcessors[ch]
                                 if (mCh != null) {
@@ -601,6 +791,8 @@ class AudioEngine {
                             }
                             ch++
                         }
+                        val prevLeft = fxPreviewFramesLeft.get()
+                        if (prevLeft > 0) fxPreviewFramesLeft.decrementAndGet()
 
                         val masterProc = fxProcessors[0]
                         if (masterCh != null) {
@@ -741,6 +933,7 @@ class AudioEngine {
 
             val cell = track.steps.getOrNull(stepIndex)
             if (cell != null && cell.active && (cell.probability >= 0.99f || fastRandomUnit() <= cell.probability)) {
+                val sf2Zone = if (customSample == null) lookupSf2ZoneLockFree(track.presetId, params.baseMidiNote, cell.velocity) else null
                 val v = allocateVoice(chokeGrp)
                 if (customSample != null) {
                     v.triggerSample(
@@ -752,6 +945,21 @@ class AudioEngine {
                         trackPan = track.pan,
                         age = ++voiceAgeCounter,
                         chokeGroup = chokeGrp
+                    )
+                } else if (sf2Zone != null) {
+                    v.triggerSample(
+                        pcm = sf2Zone.pcm,
+                        samplePitchSemitones = sf2Zone.pitchSemitones,
+                        velocity = cell.velocity,
+                        mixerChannel = track.mixerChannel,
+                        trackGain = track.volume,
+                        trackPan = track.pan,
+                        age = ++voiceAgeCounter,
+                        chokeGroup = chokeGrp,
+                        loopStart = sf2Zone.loopStart,
+                        loopEnd = sf2Zone.loopEnd,
+                        holdSamples = samplesPerStep * 2,
+                        releaseSec = sf2Zone.releaseSec
                     )
                 } else {
                     v.triggerSynth(
@@ -772,18 +980,37 @@ class AudioEngine {
             for (nIdx in notes.indices) {
                 val note = notes[nIdx]
                 if (note.startStep == stepIndex) {
+                    val hold = max(samplesPerStep, note.lengthSteps * samplesPerStep)
+                    val sf2Zone = if (customSample == null) lookupSf2ZoneLockFree(track.presetId, note.midiNote, note.velocity) else null
                     val v = allocateVoice(chokeGrp)
-                    v.triggerSynth(
-                        params = params,
-                        midiNote = note.midiNote.toFloat(),
-                        velocity = note.velocity,
-                        mixerChannel = track.mixerChannel,
-                        trackGain = track.volume,
-                        trackPan = track.pan,
-                        holdSamples = max(samplesPerStep, note.lengthSteps * samplesPerStep),
-                        age = ++voiceAgeCounter,
-                        chokeGroup = chokeGrp
-                    )
+                    if (sf2Zone != null) {
+                        v.triggerSample(
+                            pcm = sf2Zone.pcm,
+                            samplePitchSemitones = sf2Zone.pitchSemitones,
+                            velocity = note.velocity,
+                            mixerChannel = track.mixerChannel,
+                            trackGain = track.volume,
+                            trackPan = track.pan,
+                            age = ++voiceAgeCounter,
+                            chokeGroup = chokeGrp,
+                            loopStart = sf2Zone.loopStart,
+                            loopEnd = sf2Zone.loopEnd,
+                            holdSamples = hold,
+                            releaseSec = sf2Zone.releaseSec
+                        )
+                    } else {
+                        v.triggerSynth(
+                            params = params,
+                            midiNote = note.midiNote.toFloat(),
+                            velocity = note.velocity,
+                            mixerChannel = track.mixerChannel,
+                            trackGain = track.volume,
+                            trackPan = track.pan,
+                            holdSamples = hold,
+                            age = ++voiceAgeCounter,
+                            chokeGroup = chokeGrp
+                        )
+                    }
                 }
             }
         }
@@ -845,19 +1072,65 @@ class AudioEngine {
                     val customSample = track.samplePath?.let { sampleCache[it] }
                     val cell = track.steps.getOrNull(patternStep)
                     if (cell?.active == true) {
+                        val sf2Zone = if (customSample == null) {
+                            activeSoundFont?.let { sf2 ->
+                                val target = gmTargetCache[track.presetId]
+                                if (target != null) {
+                                    sf2.resolveAndCacheZone(
+                                        bank = if (target.isDrum) 128 else 0,
+                                        program = target.program,
+                                        midiNote = if (target.isDrum) target.drumNote else params.baseMidiNote,
+                                        velocity = (cell.velocity * 127f).roundToInt(),
+                                        targetSampleRate = sr
+                                    )
+                                } else null
+                            }
+                        } else null
                         val v = allocOffline(chokeGrp)
                         if (customSample != null) {
                             v.triggerSample(customSample, 0f, cell.velocity, track.mixerChannel, track.volume, track.pan, ++offlineAge, chokeGrp)
+                        } else if (sf2Zone != null) {
+                            v.triggerSample(
+                                sf2Zone.pcm, sf2Zone.pitchSemitones, cell.velocity, track.mixerChannel,
+                                track.volume, track.pan, ++offlineAge, chokeGrp,
+                                loopStart = sf2Zone.loopStart, loopEnd = sf2Zone.loopEnd,
+                                holdSamples = samplesPerStep * 2, releaseSec = sf2Zone.releaseSec
+                            )
                         } else {
                             v.triggerSynth(params, params.baseMidiNote.toFloat(), cell.velocity, track.mixerChannel, track.volume, track.pan, samplesPerStep * 2, ++offlineAge, chokeGrp)
                         }
                     }
                     for (note in track.notes) {
                         if (note.startStep == patternStep) {
-                            allocOffline(chokeGrp).triggerSynth(
-                                params, note.midiNote.toFloat(), note.velocity, track.mixerChannel,
-                                track.volume, track.pan, max(samplesPerStep, note.lengthSteps * samplesPerStep), ++offlineAge, chokeGrp
-                            )
+                            val hold = max(samplesPerStep, note.lengthSteps * samplesPerStep)
+                            val sf2Zone = if (customSample == null) {
+                                activeSoundFont?.let { sf2 ->
+                                    val target = gmTargetCache[track.presetId]
+                                    if (target != null) {
+                                        sf2.resolveAndCacheZone(
+                                            bank = if (target.isDrum) 128 else 0,
+                                            program = target.program,
+                                            midiNote = if (target.isDrum) target.drumNote else note.midiNote,
+                                            velocity = (note.velocity * 127f).roundToInt(),
+                                            targetSampleRate = sr
+                                        )
+                                    } else null
+                                }
+                            } else null
+                            val v = allocOffline(chokeGrp)
+                            if (sf2Zone != null) {
+                                v.triggerSample(
+                                    sf2Zone.pcm, sf2Zone.pitchSemitones, note.velocity, track.mixerChannel,
+                                    track.volume, track.pan, ++offlineAge, chokeGrp,
+                                    loopStart = sf2Zone.loopStart, loopEnd = sf2Zone.loopEnd,
+                                    holdSamples = hold, releaseSec = sf2Zone.releaseSec
+                                )
+                            } else {
+                                v.triggerSynth(
+                                    params, note.midiNote.toFloat(), note.velocity, track.mixerChannel,
+                                    track.volume, track.pan, hold, ++offlineAge, chokeGrp
+                                )
+                            }
                         }
                     }
                 }
@@ -898,6 +1171,14 @@ class AudioEngine {
     companion object {
         private val FALLBACK_CHANNEL = MixerChannel(index = 1, label = "CH", volume = 0.85f, fxSlots = emptyList())
         private val FALLBACK_MASTER = MixerChannel(index = 0, label = "MASTER", volume = 0.85f, fxSlots = emptyList())
+        private val CHORD_PREVIEW_MODELS = setOf(
+            SynthModel.GRAND_PIANO,
+            SynthModel.ELECTRIC_PIANO,
+            SynthModel.ORGAN_B3,
+            SynthModel.BOWED_STRINGS,
+            SynthModel.BRASS_HORN,
+            SynthModel.CHOIR_FORMANT
+        )
 
         /**
          * Assigns hi-hat presets to choke group 1 so Closed Hat cuts Open Hat smoothly.
